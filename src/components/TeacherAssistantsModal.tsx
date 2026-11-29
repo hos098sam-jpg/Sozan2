@@ -118,9 +118,9 @@ export const TeacherAssistantsModal: React.FC<Props> = ({
 
   const handleEditClick = (assistant: User) => {
     setEditingAssistantId(assistant.id);
-    setAssistantName(assistant.name);
+    setAssistantName(assistant.name || '');
     setAssistantGender(assistant.gender === 'ذكر' ? 'ذكر' : 'أنثى');
-    setAssistantAccountNumber(assistant.accountNumber || assistant.phone);
+    setAssistantAccountNumber(assistant.accountNumber || assistant.phone || '');
     setAssistantPassword(assistant.password || '');
     setAssistantSpecialty(assistant.assistantSpecialty || 'student_support');
   };

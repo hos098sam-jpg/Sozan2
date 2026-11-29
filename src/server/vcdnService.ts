@@ -209,14 +209,19 @@ export function getVcdnConfig(): VcdnConfig {
     }
   } catch {}
 
+  const defaultApiKey = 'U0z0j2c8kHAkVNns3EbwyYCbvALOYt64c9ygFnaJz9UT3L5cjY+NwIPEf/+CwYHnu0660ahtCkP';
+  const defaultLibraryId = '69877ba9-cdb6-417e-8b7d-9ae8b0ddec99';
+  const defaultBaseUrl = `https://video.bunnycdn.com/library/${defaultLibraryId}`;
+
   const apiKey = (
     fileKey ||
-    (process.env.VCDN_API_KEY ? process.env.VCDN_API_KEY : '')
+    process.env.VCDN_API_KEY ||
+    defaultApiKey
   ).trim();
 
-  const rawBase = (fileBaseUrl || 'https://cdn.vcdn.me').trim().replace(/\/+$/, '');
-  const baseUrl = (rawBase.includes('facebook.com') || rawBase === 'https://vcdn.io' || rawBase === 'https://dashboard.avcaption.com' || !rawBase.includes('vcdn'))
-    ? 'https://cdn.vcdn.me'
+  const rawBase = (fileBaseUrl || defaultBaseUrl).trim().replace(/\/+$/, '');
+  const baseUrl = (rawBase.includes('facebook.com') || rawBase === 'https://vcdn.io' || rawBase === 'https://dashboard.avcaption.com')
+    ? defaultBaseUrl
     : rawBase;
 
   return {

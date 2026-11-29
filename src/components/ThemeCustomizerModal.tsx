@@ -63,9 +63,9 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
 
   useEffect(() => {
     if (customTheme) {
-      setPrimaryColor(customTheme.primaryColor);
-      setBgColor(customTheme.bgColor);
-      setTextColor(customTheme.textColor);
+      setPrimaryColor(customTheme.primaryColor || '#d4af37');
+      setBgColor(customTheme.bgColor || '#0d0824');
+      setTextColor(customTheme.textColor || '#f8fafc');
     }
   }, [customTheme, isOpen]);
 
@@ -237,7 +237,7 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
             <div className="flex items-center gap-2">
               <input
                 type="color"
-                value={primaryColor}
+                value={primaryColor ?? '#d4af37'}
                 onChange={(e) =>
                   handleApplyColors(e.target.value, bgColor, textColor)
                 }
@@ -245,7 +245,7 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
               />
               <input
                 type="text"
-                value={primaryColor}
+                value={primaryColor ?? '#d4af37'}
                 onChange={(e) => {
                   const val = e.target.value;
                   setPrimaryColor(val);
@@ -263,7 +263,7 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
             <div className="flex items-center gap-2">
               <input
                 type="color"
-                value={bgColor}
+                value={bgColor ?? '#0d0824'}
                 onChange={(e) => {
                   const nextBg = e.target.value;
                   const autoText = isLightHex(nextBg) ? '#0f172a' : '#f8fafc';
@@ -273,7 +273,7 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
               />
               <input
                 type="text"
-                value={bgColor}
+                value={bgColor ?? '#0d0824'}
                 onChange={(e) => {
                   const val = e.target.value;
                   setBgColor(val);
@@ -294,7 +294,7 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
             <div className="flex items-center gap-2">
               <input
                 type="color"
-                value={textColor}
+                value={textColor ?? '#f8fafc'}
                 onChange={(e) =>
                   handleApplyColors(primaryColor, bgColor, e.target.value)
                 }
@@ -302,7 +302,7 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
               />
               <input
                 type="text"
-                value={textColor}
+                value={textColor ?? '#f8fafc'}
                 onChange={(e) => {
                   const val = e.target.value;
                   setTextColor(val);

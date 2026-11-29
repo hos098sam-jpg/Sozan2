@@ -15,6 +15,7 @@ import {
   Bell,
   Palette,
   ChevronDown,
+  Search,
 } from 'lucide-react';
 import { User, AppView, PlatformSettings } from '../types';
 import { NotificationBell } from './NotificationBell';
@@ -91,7 +92,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     : null;
 
   return (
-    <header className={`${currentUser ? 'sidebar-aware' : ''} sticky top-[5px] z-[9998] mx-auto w-[calc(100%-2rem)] max-w-[1400px] rounded-2xl border border-neutral-800 bg-[#0D0D0F]/95 text-white backdrop-blur-md transition-colors dark:border-neutral-200/90 dark:bg-[#FFFFFF]/95 dark:text-[#151515]`}>
+    <header className="sticky top-[5px] z-[9998] mx-auto w-[calc(100%-2rem)] max-w-[1400px] rounded-2xl border border-neutral-800 bg-[#0D0D0F]/95 text-white backdrop-blur-md transition-colors dark:border-neutral-200/90 dark:bg-[#FFFFFF]/95 dark:text-[#151515]">
       <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:gap-8 lg:px-8">
         {/* Zone 1: Menu Trigger (Mobile) */}
         <button
@@ -111,6 +112,33 @@ export const Navbar: React.FC<NavbarProps> = ({
           {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
         </button>
         <div className="hidden lg:block" />
+
+        {/* Compact Search Bar */}
+        <div className="hidden md:flex items-center">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const input = (e.currentTarget.elements.namedItem('nav_search') as HTMLInputElement)?.value?.trim();
+              if (input) {
+                onNavigate('courses');
+                window.dispatchEvent(new CustomEvent('filter-courses', { detail: input }));
+              } else {
+                onNavigate('courses');
+              }
+            }}
+            className="relative flex items-center"
+          >
+            <input
+              type="text"
+              name="nav_search"
+              placeholder="ابحث عن كورس..."
+              className="h-9 w-36 lg:w-48 rounded-lg border border-neutral-700 bg-[#18181D] px-3 pr-8 text-xs text-white placeholder-neutral-400 outline-none transition-all focus:w-56 focus:border-[#E31B23] dark:border-neutral-300 dark:bg-[#F3F4F6] dark:text-[#151515] dark:placeholder-neutral-500"
+            />
+            <button type="submit" aria-label="بحث" className="absolute right-2.5 flex items-center justify-center text-neutral-400 hover:text-white dark:text-neutral-500 dark:hover:text-[#151515]">
+              <Search className="h-3.5 w-3.5" />
+            </button>
+          </form>
+        </div>
 
         {/* Utility & Auth Actions */}
         <div className="hidden shrink-0 items-center gap-2.5 lg:flex">

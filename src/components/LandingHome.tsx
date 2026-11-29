@@ -1661,7 +1661,7 @@ export const LandingHome: React.FC<LandingHomeProps> = ({
                 <div className="flex flex-col sm:flex-row items-center gap-2">
                   <input
                     type="text"
-                    value={heroItemImageUrl.startsWith('data:') ? 'تم رفع الصورة من الجهاز ✅' : heroItemImageUrl}
+                    value={(heroItemImageUrl || '').startsWith('data:') ? 'تم رفع الصورة من الجهاز ✅' : (heroItemImageUrl ?? '')}
                     onChange={(e) => setHeroItemImageUrl(e.target.value)}
                     placeholder="ضع رابط الصورة أو ارفعها من جهازك بالزر المجاور..."
                     className="flex-1 w-full px-3.5 py-2.5 rounded-xl border border-emerald-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono text-[11px]"
@@ -1868,7 +1868,7 @@ export const LandingHome: React.FC<LandingHomeProps> = ({
                 <div className="flex flex-col sm:flex-row items-center gap-2">
                   <input
                     type="text"
-                    value={newBlockImageUrl.startsWith('data:') ? 'تم رفع صورة من الجهاز ✅' : newBlockImageUrl}
+                    value={(newBlockImageUrl || '').startsWith('data:') ? 'تم رفع صورة من الجهاز ✅' : (newBlockImageUrl ?? '')}
                     onChange={(e) => setNewBlockImageUrl(e.target.value)}
                     placeholder="ضع رابط الصورة هنا أو ارفعها من جهازك..."
                     className="flex-1 w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono text-[11px]"
@@ -2014,13 +2014,13 @@ export const LandingHome: React.FC<LandingHomeProps> = ({
                 <div className="flex items-center gap-3">
                   <input
                     type="color"
-                    value={customPrimaryColor}
+                    value={customPrimaryColor ?? '#d4af37'}
                     onChange={(e) => setCustomPrimaryColor(e.target.value)}
                     className="w-12 h-10 rounded-xl cursor-pointer bg-slate-800 border border-slate-700"
                   />
                   <input
                     type="text"
-                    value={customPrimaryColor}
+                    value={customPrimaryColor ?? '#d4af37'}
                     onChange={(e) => setCustomPrimaryColor(e.target.value)}
                     className="flex-1 px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 font-mono text-xs text-white"
                   />
@@ -2033,13 +2033,13 @@ export const LandingHome: React.FC<LandingHomeProps> = ({
                 <div className="flex items-center gap-3">
                   <input
                     type="color"
-                    value={customBgColor}
+                    value={customBgColor ?? '#0d0824'}
                     onChange={(e) => setCustomBgColor(e.target.value)}
                     className="w-12 h-10 rounded-xl cursor-pointer bg-slate-800 border border-slate-700"
                   />
                   <input
                     type="text"
-                    value={customBgColor}
+                    value={customBgColor ?? '#0d0824'}
                     onChange={(e) => setCustomBgColor(e.target.value)}
                     className="flex-1 px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 font-mono text-xs text-white"
                   />

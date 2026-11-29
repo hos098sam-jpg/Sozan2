@@ -203,7 +203,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     setCourseTitle('');
     setCourseType('integrated');
     setCourseYear('الصف الأول الثانوي');
-    setCourseDivision(teacherSpecialty);
+    setCourseDivision(teacherSpecialty || 'عام لجميع الشعب');
     setCoursePrice(0);
     setCourseDescription('');
     setCourseCoverImage(
@@ -218,7 +218,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     setCourseTitle(course.title || '');
     setCourseType(course.courseType || 'integrated');
     setCourseYear((course.schoolYear || 'الصف الأول الثانوي') as SchoolYearGrade);
-    setCourseDivision(course.division || teacherSpecialty);
+    setCourseDivision(course.division || teacherSpecialty || 'عام لجميع الشعب');
     setCoursePrice(course.price ?? 0);
     setCourseDescription(course.description || '');
     setCourseCoverImage(course.coverImage || '');

@@ -670,7 +670,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   min="0"
                   max={duration || 100}
                   step="0.1"
-                  value={currentTime}
+                  value={currentTime ?? 0}
                   onChange={handleSeek}
                   className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
                 />
@@ -728,7 +728,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       min="0"
                       max="1"
                       step="0.05"
-                      value={isMuted ? 0 : volume}
+                      value={isMuted ? 0 : (volume ?? 1)}
                       onChange={handleVolumeChange}
                       className="w-14 sm:w-18 h-1 bg-slate-600 rounded-lg appearance-none cursor-pointer accent-indigo-400"
                     />

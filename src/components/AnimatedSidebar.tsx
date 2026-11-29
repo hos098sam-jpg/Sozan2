@@ -7,13 +7,19 @@ import {
   LayoutGrid,
   LogIn,
   LogOut,
-  MessageSquare,
-  Settings,
+  BarChart3,
+  Bell,
+  FileEdit,
+  Gift,
+  Sliders,
+  Palette,
+  Sparkles,
   ShieldCheck,
   Trophy,
   User,
   Users,
   X,
+  MessageSquare,
 } from 'lucide-react';
 import type { AppView, User as PlatformUser } from '../types';
 
@@ -23,6 +29,10 @@ interface AnimatedSidebarProps {
   onNavigate: (view: AppView) => void;
   onLogout: () => void;
   onOpenAuth: (mode?: 'login' | 'signup' | 'parent') => void;
+  onOpenAdminTab?: (tab: string) => void;
+  activeAdminTab?: string | null;
+  onOpenHomeVisualEditor?: () => void;
+  onOpenThemeCustomizer?: () => void;
 }
 
 const COLLAPSED_KEY = 'motafalsifa_sidebar_collapsed';
@@ -33,6 +43,10 @@ export const AnimatedSidebar: React.FC<AnimatedSidebarProps> = ({
   onNavigate,
   onLogout,
   onOpenAuth,
+  onOpenAdminTab,
+  activeAdminTab,
+  onOpenHomeVisualEditor,
+  onOpenThemeCustomizer,
 }) => {
   const [collapsed, setCollapsed] = useState(() => {
     try {
@@ -64,16 +78,28 @@ export const AnimatedSidebar: React.FC<AnimatedSidebarProps> = ({
 
   const isAdmin = currentUser?.role === 'admin' || currentUser?.email === 'hos098sam@gmail.com';
 
-  const items: Array<{ id: AppView; label: string; icon: React.ReactNode }> = [
+  const items: Array<{ id: string; label: string; icon: React.ReactNode; isSubAdmin?: boolean; adminTab?: string }> = [
     { id: 'home', label: 'الرئيسية', icon: <LayoutGrid className="h-5 w-5 shrink-0" /> },
     { id: 'courses', label: 'الكورسات', icon: <BookOpen className="h-5 w-5 shrink-0" /> },
-    ...(currentUser ? [{ id: 'my_courses' as AppView, label: 'كورساتي الحالية', icon: <GraduationCap className="h-5 w-5 shrink-0" /> }] : []),
+    ...(currentUser ? [{ id: 'my_courses', label: 'كورساتي الحالية', icon: <GraduationCap className="h-5 w-5 shrink-0" /> }] : []),
     { id: 'forum', label: 'ملتقى الطلاب', icon: <Users className="h-5 w-5 shrink-0" /> },
-    ...(currentUser ? [{ id: 'my_account' as AppView, label: 'حسابي', icon: <User className="h-5 w-5 shrink-0" /> }] : []),
+    ...(currentUser ? [{ id: 'my_account', label: 'حسابي', icon: <User className="h-5 w-5 shrink-0" /> }] : []),
     { id: 'competitions', label: 'المسابقات والجوائز', icon: <Trophy className="h-5 w-5 shrink-0" /> },
-    ...(currentUser?.role === 'parent' ? [{ id: 'parent_portal' as AppView, label: 'بوابة ولي الأمر', icon: <Users className="h-5 w-5 shrink-0" /> }] : []),
-    ...(currentUser?.role === 'teacher' ? [{ id: 'teacher_dashboard' as AppView, label: 'لوحة المعلم', icon: <Settings className="h-5 w-5 shrink-0" /> }] : []),
-    ...(isAdmin ? [{ id: 'admin' as AppView, label: 'لوحة الكنترول', icon: <ShieldCheck className="h-5 w-5 shrink-0" /> }] : []),
+    ...(isAdmin ? [
+      { id: 'admin', label: 'لوحة الكنترول الرئيسية', icon: <ShieldCheck className="h-5 w-5 shrink-0 text-amber-400" /> },
+      { id: 'admin_students', label: 'إدارة الطلاب', icon: <Users className="h-4 w-4 shrink-0 text-indigo-400" />, isSubAdmin: true, adminTab: 'students' },
+      { id: 'admin_courses', label: 'إدارة الكورسات', icon: <BookOpen className="h-4 w-4 shrink-0 text-emerald-400" />, isSubAdmin: true, adminTab: 'courses' },
+      { id: 'admin_sales', label: 'مبيعات الكورسات 💰', icon: <BarChart3 className="h-4 w-4 shrink-0 text-emerald-300" />, isSubAdmin: true, adminTab: 'weekly_sales' },
+      { id: 'admin_analytics', label: 'الإحصائيات والتحليلات', icon: <BarChart3 className="h-4 w-4 shrink-0 text-amber-400" />, isSubAdmin: true, adminTab: 'analytics' },
+      { id: 'admin_exams', label: 'منشئ الامتحانات اليدوي', icon: <FileEdit className="h-4 w-4 shrink-0 text-amber-400" />, isSubAdmin: true, adminTab: 'manual_exam' },
+      { id: 'admin_competitions', label: 'إدارة المسابقات الكبرى', icon: <Trophy className="h-4 w-4 shrink-0 text-rose-400" />, isSubAdmin: true, adminTab: 'competitions' },
+      { id: 'admin_wheel', label: 'عجلة الحظ (كسبت معانا)', icon: <Gift className="h-4 w-4 shrink-0 text-amber-400" />, isSubAdmin: true, adminTab: 'lucky_wheel' },
+      { id: 'admin_notifications', label: 'إرسال إشعار للأجهزة 📢', icon: <Bell className="h-4 w-4 shrink-0 text-amber-300" />, isSubAdmin: true, adminTab: 'notifications' },
+      { id: 'admin_support', label: 'رسائل الدعم الفني 💬', icon: <MessageSquare className="h-4 w-4 shrink-0 text-amber-300" />, isSubAdmin: true, adminTab: 'support_chat' },
+      { id: 'admin_settings', label: 'إعدادات وهوية المنصة', icon: <Sliders className="h-4 w-4 shrink-0 text-slate-400" />, isSubAdmin: true, adminTab: 'settings' },
+      ...(onOpenHomeVisualEditor ? [{ id: 'admin_home_editor', label: 'تعديل الصفحة الرئيسية 🏠', icon: <Sparkles className="h-4 w-4 shrink-0 text-emerald-400" />, isSubAdmin: true, adminTab: 'home_visual_editor' }] : []),
+      ...(onOpenThemeCustomizer ? [{ id: 'admin_theme', label: 'الألوان والصفحات 🎨', icon: <Palette className="h-4 w-4 shrink-0 text-amber-400" />, isSubAdmin: true, adminTab: 'theme_customizer' }] : []),
+    ] : []),
   ];
 
   const navigate = (view: AppView) => {
@@ -114,14 +140,31 @@ export const AnimatedSidebar: React.FC<AnimatedSidebarProps> = ({
 
           <nav className="space-y-1.5" aria-label="القائمة الجانبية">
             {items.map((item) => {
-              const active = currentView === item.id;
+              const active = item.isSubAdmin
+                ? currentView === 'admin' && activeAdminTab === item.adminTab
+                : currentView === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => navigate(item.id)}
+                  onClick={() => {
+                    if (item.isSubAdmin && item.adminTab) {
+                      if (item.adminTab === 'home_visual_editor') {
+                        onOpenHomeVisualEditor?.();
+                        setMobileOpen(false);
+                      } else if (item.adminTab === 'theme_customizer') {
+                        onOpenThemeCustomizer?.();
+                        setMobileOpen(false);
+                      } else if (onOpenAdminTab) {
+                        onOpenAdminTab(item.adminTab);
+                        setMobileOpen(false);
+                      }
+                    } else {
+                      navigate(item.id as AppView);
+                    }
+                  }}
                   title={item.label}
-                  className={`flex h-11 w-full items-center rounded-xl text-right text-sm font-bold transition-all ${compact ? 'justify-center px-0' : 'gap-3 px-3.5'} ${active ? 'bg-white text-indigo-700 shadow-sm dark:bg-[#E31B23] dark:text-white' : 'text-white/85 hover:bg-white/10 hover:text-white dark:text-neutral-700 dark:hover:bg-neutral-100 dark:hover:text-[#151515]'}`}
+                  className={`flex h-11 w-full items-center rounded-xl text-right text-sm font-bold transition-all ${compact ? 'justify-center px-0' : item.isSubAdmin ? 'gap-2.5 px-3 mr-3 w-[calc(100%-12px)] text-xs border-r-2 border-amber-400/60 bg-slate-800/40 hover:bg-slate-800/80' : 'gap-3 px-3.5'} ${active ? 'bg-white text-indigo-700 shadow-sm dark:bg-[#E31B23] dark:text-white' : 'text-white/85 hover:bg-white/10 hover:text-white dark:text-neutral-700 dark:hover:bg-neutral-100 dark:hover:text-[#151515]'}`}
                 >
                   {item.icon}
                   {!compact && <span className="truncate">{item.label}</span>}
@@ -150,7 +193,7 @@ export const AnimatedSidebar: React.FC<AnimatedSidebarProps> = ({
 
   return (
     <>
-      <aside className={`fixed right-0 top-0 z-[9997] hidden h-screen flex-col overflow-hidden border-l border-neutral-800 bg-[#151515] text-white shadow-2xl transition-[width] duration-300 dark:border-neutral-200 dark:bg-[#FFFFFF] dark:text-[#151515] md:flex ${collapsed ? 'w-[76px]' : 'w-[268px]'}`} dir="rtl">
+      <aside className={`hidden h-screen flex-col overflow-hidden border-l border-neutral-800 bg-[#151515] text-white shadow-2xl transition-[width] duration-300 dark:border-neutral-200 dark:bg-[#FFFFFF] dark:text-[#151515] md:sticky md:top-0 md:z-30 md:flex md:shrink-0 ${collapsed ? 'w-[76px]' : 'w-[268px]'}`} dir="rtl">
         {sidebarContent(false)}
       </aside>
 

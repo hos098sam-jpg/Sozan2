@@ -126,12 +126,21 @@ export const ParentWhatsappReportModal: React.FC<ParentWhatsappReportModalProps>
   courses,
   submissions = [],
 }) => {
-  if (!isOpen || !student) return null;
-
-  const defaultMessage = buildParentWhatsappReportText(student, courses, submissions);
+  const defaultMessage = student
+    ? buildParentWhatsappReportText(student, courses, submissions)
+    : '';
   const [customMessage, setCustomMessage] = useState(defaultMessage);
-  const [parentPhone, setParentPhone] = useState(student.parentPhone || student.phone || '');
+  const [parentPhone, setParentPhone] = useState(student?.parentPhone || student?.phone || '');
   const [copied, setCopied] = useState(false);
+
+  React.useEffect(() => {
+    if (isOpen && student) {
+      setCustomMessage(buildParentWhatsappReportText(student, courses, submissions));
+      setParentPhone(student.parentPhone || student.phone || '');
+    }
+  }, [isOpen, student?.id]);
+
+  if (!isOpen || !student) return null;
 
   const formattedWhatsappPhone = formatEgyptianPhoneForWhatsapp(parentPhone);
   const whatsappUrl = `https://wa.me/${formattedWhatsappPhone}?text=${encodeURIComponent(customMessage)}`;

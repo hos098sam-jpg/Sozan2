@@ -25,7 +25,6 @@ import {
   Key,
   Percent,
   Smartphone,
-  Mail,
 } from 'lucide-react';
 import type {
   AppView,
@@ -54,7 +53,6 @@ import { TeacherAssistantsModal, getAssistantSpecialtyMeta } from './TeacherAssi
 import { ParentWhatsappReportModal, buildDirectParentWhatsappUrl } from './ParentWhatsappReportModal';
 import { TeacherAccessCodesTab } from './TeacherAccessCodesTab';
 import { WalletGatewayAdminTab } from './WalletGatewayAdminTab';
-import { AdminWhatsAppManager } from './AdminWhatsAppManager';
 
 interface Props {
   currentTeacher: User;
@@ -108,7 +106,6 @@ export const TeacherPermissionsDashboard: React.FC<Props> = ({
     | 'access_codes'
     | 'coupons'
     | 'vodafone_cash'
-    | 'recovery_email'
   >(() => {
     if (lockedAssistantMode === 'essay_grading') return 'grading';
     if (lockedAssistantMode === 'content_management') return 'courses';
@@ -277,7 +274,7 @@ export const TeacherPermissionsDashboard: React.FC<Props> = ({
     setCourseTitle(course.title || '');
     setCourseType(course.courseType || 'integrated');
     setCourseYear((course.schoolYear || 'الصف الأول الثانوي') as SchoolYearGrade);
-    setCourseDivision(course.division || teacherSpecialty);
+    setCourseDivision(course.division || teacherSpecialty || 'عام لجميع الشعب');
     setCoursePrice(course.price ?? 0);
     setCourseDescription(course.description || '');
     setCourseCoverImage(course.coverImage || '');
@@ -760,19 +757,6 @@ export const TeacherPermissionsDashboard: React.FC<Props> = ({
             >
               <Smartphone className="w-4 h-4 shrink-0" />
               <span>بوابة فودافون كاش (SMS) 📱</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('recovery_email')}
-              className={`px-3 py-3 rounded-2xl text-xs font-black transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                activeTab === 'recovery_email'
-                  ? 'bg-indigo-700 text-white shadow-sm'
-                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-              }`}
-            >
-              <Mail className="w-4 h-4 shrink-0" />
-              <span>بريد الاسترداد (almtflsft@gmail.com)</span>
             </button>
           </div>
         </>
@@ -1546,9 +1530,6 @@ export const TeacherPermissionsDashboard: React.FC<Props> = ({
         <WalletGatewayAdminTab courses={allCourses} students={allStudents} initialSubTab="orders" />
       )}
 
-      {/* Section 10: إعدادات بريد استرداد كلمة السر (almtflsft@gmail.com) */}
-      {activeTab === 'recovery_email' && !lockedAssistantMode && <AdminWhatsAppManager />}
-
       {/* Quick Coupons Modal */}
       {showCouponsModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
@@ -1665,7 +1646,7 @@ export const TeacherPermissionsDashboard: React.FC<Props> = ({
                         type="number"
                         min={0}
                         max={grade.maxMarks || 20}
-                        value={grade.awardedMarks || 0}
+                        value={grade?.awardedMarks ?? 0}
                         onChange={(e) =>
                           setDraftGrades({
                             ...draftGrades,
@@ -1680,7 +1661,7 @@ export const TeacherPermissionsDashboard: React.FC<Props> = ({
                       <input
                         type="number"
                         min={1}
-                        value={grade.maxMarks || 20}
+                        value={grade?.maxMarks ?? 20}
                         onChange={(e) =>
                           setDraftGrades({
                             ...draftGrades,
@@ -1695,7 +1676,7 @@ export const TeacherPermissionsDashboard: React.FC<Props> = ({
                   <label className="text-xs font-bold block text-slate-700">
                     ملاحظات وتعليق المعلمة على الإجابة:
                     <textarea
-                      value={grade.feedback || ''}
+                      value={grade?.feedback ?? ''}
                       onChange={(e) =>
                         setDraftGrades({
                           ...draftGrades,

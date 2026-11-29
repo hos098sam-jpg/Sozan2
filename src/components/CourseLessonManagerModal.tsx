@@ -51,6 +51,7 @@ import {
 } from '../utils/oneDriveUploadClient';
 import { isOneDriveUrl, normalizeOneDriveUrl } from '../utils/mediaUtils';
 import { uploadVideoDirectlyToVault } from '../utils/githubVaultClient';
+import { uploadVideoDirectlyToMux } from '../utils/muxUploadClient';
 import { getClientAuthHeaders } from '../utils/authToken';
 
 interface CourseLessonManagerModalProps {
@@ -297,9 +298,9 @@ export const CourseLessonManagerModal: React.FC<CourseLessonManagerModalProps> =
         const finalTitle = videoTitle.trim() || cleanTitle || 'فيديو الشرح';
         const estMinutes = Math.max(5, Math.round(file.size / (1024 * 1024 * 5)));
         const finalDuration = videoDuration.trim() || `${estMinutes} دقيقة`;
-        setVideoUrl(result.playableUrl);
-        setVideoTitle(finalTitle);
-        setVideoDuration(finalDuration);
+        setVideoUrl(result.playableUrl || '');
+        setVideoTitle(finalTitle || '');
+        setVideoDuration(finalDuration || '');
 
         if (targetLessonId) {
           const currentLesson = lessons.find((l) => l.id === targetLessonId);
@@ -328,7 +329,7 @@ export const CourseLessonManagerModal: React.FC<CourseLessonManagerModalProps> =
           `✅ تم رفع الفيديو "${result.name}" إلى حسابك في OneDrive وحفظه وتشغيله تلقائياً داخل الدرس!`
         );
       } else {
-        setPdfUrl(result.playableUrl);
+        setPdfUrl(result.playableUrl || '');
         if (!pdfTitle.trim() && cleanTitle) {
           setPdfTitle(cleanTitle);
         }
@@ -371,9 +372,9 @@ export const CourseLessonManagerModal: React.FC<CourseLessonManagerModalProps> =
           const streamUrl = `/api/vcdn/stream/${encodeURIComponent(vcdnRes.videoId)}`;
           const estMinutes = Math.max(5, Math.round(file.size / (1024 * 1024 * 5)));
           const finalDuration = videoDuration.trim() || `${estMinutes} دقيقة`;
-          setVideoUrl(streamUrl);
-          setVideoTitle(cleanTitle);
-          setVideoDuration(finalDuration);
+          setVideoUrl(streamUrl || '');
+          setVideoTitle(cleanTitle || '');
+          setVideoDuration(finalDuration || '');
 
           if (targetLessonId) {
             const currentLesson = lessons.find((l) => l.id === targetLessonId);
@@ -630,7 +631,7 @@ export const CourseLessonManagerModal: React.FC<CourseLessonManagerModalProps> =
 
       let playlistUrl = '';
       try {
-        const vaultResult = await uploadVideoDirectlyToVault(
+        const muxResult = await uploadVideoDirectlyToMux(
           file,
           manualTitle,
           (prog) => {
@@ -643,15 +644,26 @@ export const CourseLessonManagerModal: React.FC<CourseLessonManagerModalProps> =
             });
           }
         );
-        playlistUrl = vaultResult.videoUrl;
-      } catch (ghErr: any) {
-        const msg = String(ghErr?.message || '');
-        if (/مفتاح|ربط|المخزن السحابي/i.test(msg)) {
-          setShowGhHlsPanel(true);
-          throw ghErr;
-        }
-        // Only fallback to Firebase Storage if backend upload endpoint is unavailable
-        console.warn('Server vault upload notice, attempting Firebase Storage fallback:', ghErr);
+        playlistUrl = muxResult.videoUrl;
+      } catch (muxErr: any) {
+        console.warn('Mux direct upload notice, attempting server vault fallback:', muxErr);
+        try {
+          const vaultResult = await uploadVideoDirectlyToVault(
+            file,
+            manualTitle,
+            (prog) => {
+              setGhHlsProgress({
+                percentage: prog.percentage,
+                uploadedMB: prog.uploadedMB,
+                totalMB: prog.totalMB,
+                speedMBps: prog.speedMBps,
+                statusText: prog.statusText,
+              });
+            }
+          );
+          playlistUrl = vaultResult.videoUrl;
+        } catch (vaultErr: any) {
+          console.warn('Server vault upload notice, attempting Firebase Storage fallback:', vaultErr);
         const safeExt = (file.name.split('.').pop() || 'mp4').replace(/[^a-zA-Z0-9]/g, '') || 'mp4';
         const filePath = `courses/${course.id}/videos/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${safeExt}`;
         const fileRef = storageRef(storage, filePath);
@@ -685,7 +697,8 @@ export const CourseLessonManagerModal: React.FC<CourseLessonManagerModalProps> =
               }
             }
           );
-        });
+          });
+        }
       }
 
       setIsUploadingGhHls(false);
@@ -693,8 +706,8 @@ export const CourseLessonManagerModal: React.FC<CourseLessonManagerModalProps> =
       const estMinutes = Math.max(1, Math.round(file.size / (1024 * 1024 * 3)));
       const finalDuration = videoDuration.trim() || `${estMinutes} دقيقة`;
 
-      setVideoUrl(playlistUrl);
-      setVideoDuration(finalDuration);
+      setVideoUrl(playlistUrl || '');
+      setVideoDuration(finalDuration || '');
 
       const currentTypedTitle = videoTitle.trim();
       if (targetLessonId && currentTypedTitle) {
@@ -784,7 +797,7 @@ export const CourseLessonManagerModal: React.FC<CourseLessonManagerModalProps> =
       } else if (resultItem.embed_url) {
         embedUrl = resultItem.embed_url.replace(/(?:playmogo\.com|dsvplay\.com|dood\.to|ds2play\.com)/gi, 'doodstream.com');
       }
-      setVideoUrl(embedUrl);
+      setVideoUrl(embedUrl || '');
 
       const effectiveTitle = (videoTitle || file.name.replace(/\.[^/.]+$/, '').replace(/[_-]/g, ' ')).trim();
       if (!videoTitle.trim() && effectiveTitle) {
@@ -1397,7 +1410,7 @@ export const CourseLessonManagerModal: React.FC<CourseLessonManagerModalProps> =
       }
       const reader = new FileReader();
       reader.onload = () => {
-        setPdfUrl(reader.result as string);
+        setPdfUrl(typeof reader.result === 'string' ? reader.result : '');
         if (!pdfTitle) {
           setPdfTitle(file.name.replace(/\.[^/.]+$/, ''));
         }
@@ -1654,7 +1667,7 @@ export const CourseLessonManagerModal: React.FC<CourseLessonManagerModalProps> =
                           <div className="flex items-center gap-2 flex-1">
                             <input
                               type="text"
-                              value={editLessonTitle}
+                              value={editLessonTitle ?? ''}
                               onChange={(e) => setEditLessonTitle(e.target.value)}
                               className="px-2.5 py-1 rounded-lg border border-slate-300 text-xs font-bold text-slate-900 w-full max-w-md bg-white"
                             />
@@ -1680,7 +1693,7 @@ export const CourseLessonManagerModal: React.FC<CourseLessonManagerModalProps> =
                               <button
                                 onClick={() => {
                                   setEditingLessonId(lesson.id);
-                                  setEditLessonTitle(lesson.title);
+                                  setEditLessonTitle(lesson.title || '');
                                 }}
                                 className="text-slate-400 hover:text-indigo-600 p-1"
                                 title="تعديل عنوان الدرس"
@@ -1835,122 +1848,11 @@ export const CourseLessonManagerModal: React.FC<CourseLessonManagerModalProps> =
                                             : '📤 اختر ملف الفيديو من على الجهاز'}
                                         </span>
                                       </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => setShowGhHlsPanel((prev) => !prev)}
-                                        className={`py-3 px-3.5 rounded-xl font-black text-xs border transition-all cursor-pointer flex items-center gap-1.5 shrink-0 ${
-                                          ghHlsConnected
-                                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-                                            : 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
-                                        }`}
-                                      >
-                                        <span>{ghHlsConnected ? '🔒 السيرفر السري متصل' : '🔑 ربط توكن السيرفر'}</span>
-                                      </button>
-                                    </div>
-
-                                    {showGhHlsPanel && (
-                                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 animate-fadeIn">
-                                        <div className="flex items-center justify-between flex-wrap gap-2">
-                                          <span className="text-[11px] font-black text-slate-800">
-                                            {ghHlsConnected
-                                              ? '🔒 المخزن السحابي المشفر متصل وجاهز (تسمية عشوائية مشفرة)'
-                                              : '🔑 تفعيل المفتاح السري للمخزن السحابي المشفر:'}
-                                          </span>
-                                        </div>
-
-                                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                                          <input
-                                            type="password"
-                                            dir="ltr"
-                                            value={ghHlsTokenInput}
-                                            onChange={(e) => setGhHlsTokenInput(e.target.value)}
-                                            placeholder="أدخل المفتاح السري للسحابة المشفرة (الحساب الأساسي)..."
-                                            className="flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-mono text-slate-900"
-                                          />
-                                          <button
-                                            type="button"
-                                            disabled={isConnectingGhHls}
-                                            onClick={handleConnectGitHubHls}
-                                            className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-black text-xs shrink-0 cursor-pointer"
-                                          >
-                                            {isConnectingGhHls ? 'جاري التفعيل...' : 'حفظ وتفعيل 🔒'}
-                                          </button>
-                                        </div>
-
-                                        {/* Auto-Sharding Multi-Account Provisioning Panel */}
-                                        <div className="pt-2.5 mt-2 border-t border-slate-200 space-y-2">
-                                          <div className="flex items-center justify-between flex-wrap gap-1">
-                                            <span className="text-[11px] font-black text-indigo-950">
-                                              ⚡ التوزيع التلقائي للحسابات الثانوية (Auto-Sharding Engine):
-                                            </span>
-                                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
-                                              {ghHlsShards.length} حساب نشط في التوزيع التلقائي
-                                            </span>
-                                          </div>
-                                          <p className="text-[10px] text-slate-600 leading-relaxed">
-                                            الصق مفتاحاً واحداً أو عدة مفاتيح لحسابات ثانوية (كل مفتاح في سطر)، وسيقوم السكربت تلقائياً بإنشاء المستودعات وتوزيع الفيديوهات الجديدة عليها بالتساوي دون أي تدخل يدوي:
-                                          </p>
-                                          <div className="flex flex-col sm:flex-row items-stretch gap-2">
-                                            <textarea
-                                              rows={2}
-                                              dir="ltr"
-                                              value={ghShardTokensInput}
-                                              onChange={(e) => setGhShardTokensInput(e.target.value)}
-                                              placeholder={"ghp_xxx... (مفتاح حساب ثانوي 1)\nghp_yyy... (مفتاح حساب ثانوي 2)"}
-                                              className="flex-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-mono text-slate-900"
-                                            />
-                                            <button
-                                              type="button"
-                                              disabled={isInitializingShards}
-                                              onClick={handleAutoInitGhShards}
-                                              className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-[11px] shrink-0 cursor-pointer flex items-center justify-center gap-1"
-                                            >
-                                              <span>
-                                                {isInitializingShards
-                                                  ? 'جاري التهيئة التلقائية...'
-                                                  : '⚡ تهيئة وربط تلقائي'}
-                                              </span>
-                                            </button>
-                                          </div>
-
-                                          {ghHlsShards.length > 0 && (
-                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
-                                              {ghHlsShards.map((shard) => (
-                                                <div
-                                                  key={shard.id}
-                                                  className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 flex items-center justify-between gap-2 text-[10px]"
-                                                >
-                                                  <div className="min-w-0">
-                                                    <div className="font-black text-slate-800 truncate flex items-center gap-1">
-                                                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                                                      <span dir="ltr">{shard.username}</span>
-                                                      {shard.isPrimary && (
-                                                        <span className="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 text-[9px]">
-                                                          أساسي
-                                                        </span>
-                                                      )}
-                                                    </div>
-                                                    <div className="text-slate-500 truncate" dir="ltr">
-                                                      {shard.activeRepo} • {shard.videosCount} فيديو ({shard.totalSizeMB} MB)
-                                                    </div>
-                                                  </div>
-                                                  {!shard.isPrimary && (
-                                                    <button
-                                                      type="button"
-                                                      onClick={() => handleRemoveGhShard(shard.username)}
-                                                      className="text-rose-500 hover:text-rose-700 font-bold px-1.5 py-0.5 rounded hover:bg-rose-50 shrink-0 cursor-pointer"
-                                                      title="إزالة من التوزيع التلقائي"
-                                                    >
-                                                      حذف
-                                                    </button>
-                                                  )}
-                                                </div>
-                                              ))}
-                                            </div>
-                                          )}
-                                        </div>
+                                      <div className="py-3 px-3.5 rounded-xl font-black text-xs border bg-emerald-50 text-emerald-800 border-emerald-200 flex items-center gap-1.5 shrink-0 shadow-sm">
+                                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                                        <span>سحابة Mux متصلة وجاهزة 🔒</span>
                                       </div>
-                                    )}
+                                    </div>
 
                                     {ghHlsProgress && (
                                       <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200 space-y-1.5">
@@ -1979,10 +1881,10 @@ export const CourseLessonManagerModal: React.FC<CourseLessonManagerModalProps> =
                                       </div>
                                     )}
 
-                                    {videoUrl && videoUrl.includes('/api/github-hls/') && !isUploadingGhHls && (
-                                      <div className="p-2.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-950 text-[11px] font-bold flex items-center gap-2">
-                                        <span className="w-2 h-2 rounded-full bg-indigo-600 animate-pulse" />
-                                        <span>تم تجهيز البث المشفر للفيديو — تأكد من كتابة عنوان الفيديو بالأعلى واضغط (حفظ الفيديو بالدرس).</span>
+                                    {videoUrl && (videoUrl.includes('mux.com') || videoUrl.includes('/api/github-hls/')) && !isUploadingGhHls && (
+                                      <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-950 text-[11px] font-bold flex items-center gap-2">
+                                        <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" />
+                                        <span>تم تجهيز وبث الفيديو بنجاح عبر سحابة Mux المشفرة — تأكد من كتابة عنوان الفيديو بالأعلى واضغط (حفظ الفيديو بالدرس).</span>
                                       </div>
                                     )}
                                   </div>

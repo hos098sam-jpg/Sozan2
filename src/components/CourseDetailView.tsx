@@ -172,7 +172,7 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
   // Interactive lock warning popup / notice
   const [lockNotice, setLockNotice] = useState<string | null>(null);
 
-  // Fawaterak Payment & Promo Code States
+  // Payment & Promo Code States
   const [couponInput, setCouponInput] = useState('');
   const [couponLoading, setCouponLoading] = useState(false);
   const [couponError, setCouponError] = useState<string | null>(null);
@@ -1268,10 +1268,10 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
             </p>
           </div>
 
-          {/* Free Course Instant Activation or Paid Fawaterak Payment Card */}
+          {/* Free Course Instant Activation or Paid Wallet/Code Payment Card */}
           {courseBasePrice === 0 ? (
             /* Free Course Immediate Activation Box */
-            <div id="fawaterak-checkout" className="max-w-xl mx-auto rounded-3xl bg-gradient-to-br from-emerald-950 via-slate-900 to-teal-950 text-white p-6 sm:p-8 shadow-2xl space-y-6 border border-emerald-500/40 text-center scroll-mt-24">
+            <div id="free-course-checkout" className="max-w-xl mx-auto rounded-3xl bg-gradient-to-br from-emerald-950 via-slate-900 to-teal-950 text-white p-6 sm:p-8 shadow-2xl space-y-6 border border-emerald-500/40 text-center scroll-mt-24">
               <div className="w-16 h-16 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto border border-emerald-500/30 shadow-lg shadow-emerald-500/10">
                 <Sparkles className="w-8 h-8" />
               </div>

@@ -19,7 +19,6 @@ import {
   School,
   Briefcase,
   BookOpen,
-  Mail,
   HeartHandshake,
   Compass,
   MessageCircle,
@@ -35,7 +34,6 @@ const motafalsifaLogo = '/logo.png';
 import {
   loginWithEmail,
   signupWithEmail,
-  resetPassword,
   getFriendlyAuthErrorMessage,
   fetchUserProfile,
   getIdToken,
@@ -51,13 +49,23 @@ interface AuthModalProps {
   onClose: () => void;
   initialMode?: 'login' | 'signup' | 'parent';
   onAuthSuccess: (user: User) => void;
+  supportWhatsapp?: string;
 }
+
+const formatSupportWhatsappNumber = (raw?: string) => {
+  const digits = String(raw || '01040672314').replace(/\D/g, '');
+  if (!digits) return '201040672314';
+  if (digits.startsWith('20')) return digits;
+  if (digits.startsWith('0')) return `2${digits}`;
+  return `20${digits}`;
+};
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   isOpen,
   onClose,
   initialMode = 'login',
   onAuthSuccess,
+  supportWhatsapp = '01040672314',
 }) => {
   const [mode, setMode] = useState<'login' | 'signup' | 'parent'>(() => {
     if (initialMode === 'signup') return 'signup';
@@ -112,20 +120,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Forgot Password state
+  // Forgot Password state (redirects to Support WhatsApp)
   const [isResetPasswordMode, setIsResetPasswordMode] = useState(false);
-  const [resetEmail, setResetEmail] = useState('');
-
-  // WhatsApp OTP Verification states
-  const [otpStep, setOtpStep] = useState<'idle' | 'login_otp' | 'forgot_otp' | 'reset_password_new'>('idle');
-  const [otpSessionId, setOtpSessionId] = useState<string>('');
-  const [otpMaskedPhone, setOtpMaskedPhone] = useState<string>('');
-  const [otpCode, setOtpCode] = useState<string>('');
-  const [otpCooldown, setOtpCooldown] = useState<number>(0);
-  const [otpResetToken, setOtpResetToken] = useState<string>('');
-  const [newPassword, setNewPassword] = useState<string>('');
-  const [confirmNewPassword, setConfirmNewPassword] = useState<string>('');
-  const [resetMethod, setResetMethod] = useState<'whatsapp' | 'email'>('whatsapp');
   const [resetPhoneOrEmail, setResetPhoneOrEmail] = useState<string>('');
 
   // Guardian / Parent WhatsApp OTP Verification states
@@ -139,15 +135,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [parentMatchedStudents, setParentMatchedStudents] = useState<User[]>([]);
   const [parentStudentNames, setParentStudentNames] = useState<string>('');
 
-  // 60-second cooldown timer effect
-  useEffect(() => {
-    if (otpCooldown <= 0) return;
-    const timer = setInterval(() => {
-      setOtpCooldown((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [otpCooldown]);
-
   // Guardian OTP cooldown timer effect
   useEffect(() => {
     if (parentOtpCooldown <= 0) return;
@@ -157,16 +144,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     return () => clearInterval(timer);
   }, [parentOtpCooldown]);
 
-  // Reset OTP state when modal closes or mode shifts
+  // Reset modal state when modal closes
   useEffect(() => {
     if (!isOpen) {
-      setOtpStep('idle');
-      setOtpSessionId('');
-      setOtpCode('');
-      setOtpCooldown(0);
-      setOtpResetToken('');
-      setNewPassword('');
-      setConfirmNewPassword('');
+      setIsResetPasswordMode(false);
       setParentOtpStep('input_phone');
       setParentOtpSessionId('');
       setParentOtpCode('');
@@ -186,178 +167,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     return /^[0-9+]{9,15}$/.test(cleaned);
   };
 
-  // Handle Forgot Password Reset via Firebase Auth
-  const handleResetPasswordSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setSuccessMsg(null);
-
-    if (!resetEmail.trim() || !resetEmail.includes('@')) {
-      setError('الرجاء كتابة بريد إلكتروني صحيح.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    try {
-      await resetPassword(resetEmail.trim());
-      setSuccessMsg('تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني بنجاح! يرجى مراجعة صندوق الوارد والبريد غير الهام.');
-    } catch (err: any) {
-      console.warn('Password reset error:', err);
-      setError(getFriendlyAuthErrorMessage(err.code || '') || err.message);
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  // 1. Request Login OTP via WhatsApp
-  const handleRequestLoginOtp = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    setError(null);
-    setSuccessMsg(null);
-
-    const cleanInput = phone.trim();
-    if (!cleanInput) {
-      setError('يرجى إدخال رقم الهاتف أو البريد الإلكتروني.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    try {
-      setError('خدمة تسجيل الدخول برمز واتساب غير مفعلة حالياً، يرجى استخدام البريد الإلكتروني وكلمة المرور.');
-    } catch (err: any) {
-      console.warn('Request Login OTP error:', err);
-      setError(err.message || 'فشل إرسال كود التحقق عبر الواتساب.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  // 2. Verify Login OTP
-  const handleVerifyLoginOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setSuccessMsg(null);
-
-    const cleanOtp = otpCode.trim();
-    if (!cleanOtp || cleanOtp.length !== 6) {
-      setError('يرجى كتابة رمز التحقق المكون من 6 أرقام بالكامل.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    try {
-      setError('خدمة التحقق برمز واتساب غير مفعلة حالياً، يرجى استخدام البريد الإلكتروني وكلمة المرور.');
-    } catch (err: any) {
-      console.warn('Verify Login OTP error:', err);
-      setError(err.message || 'رمز التحقق غير صحيح، يرجى التأكد من الرمز المرسل عبر واتساب.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  // 3. Request Forgot Password OTP via Email (hos098sam@gmail.com)
-  const handleRequestForgotOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setSuccessMsg(null);
-
-    const cleanInput = (resetPhoneOrEmail || phone).trim();
-    const cleanRecoveryEmail = resetEmail.trim().toLowerCase();
-
-    if (!cleanInput && !cleanRecoveryEmail) {
-      setError('يرجى كتابة رقم هاتف الطالب المسجل والبريد الإلكتروني لاستلام رمز الاسترداد.');
-      return;
-    }
-
-    if (!cleanRecoveryEmail || !cleanRecoveryEmail.includes('@')) {
-      setError('يرجى إدخال بريدك الإلكتروني الصحيح (Gmail) لإرسال رمز الاسترداد إليه من بريد المنصة almtflsft@gmail.com.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    try {
-      await resetPassword(cleanRecoveryEmail);
-      setSuccessMsg(
-        `تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني (${cleanRecoveryEmail}) بنجاح! يرجى فحص صندوق الوارد أو البريد غير الهام.`
-      );
-    } catch (err: any) {
-      console.warn('Request Forgot Email reset error:', err);
-      setError(
-        getFriendlyAuthErrorMessage(err?.code || '') ||
-          err?.message ||
-          'تعذر إرسال رابط استعادة كلمة المرور عبر البريد الإلكتروني، يرجى التأكد من صحة البريد المدخل.'
-      );
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  // 4. Verify Forgot Password OTP
-  const handleVerifyForgotOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setSuccessMsg(null);
-
-    const cleanOtp = otpCode.trim();
-    if (!cleanOtp || cleanOtp.length !== 6) {
-      setError('يرجى إدخال رمز الاستعادة المكون من 6 أرقام.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    try {
-      setError('خدمة التحقق بالرمز غير مفعلة حالياً.');
-    } catch (err: any) {
-      console.warn('Verify Forgot OTP error:', err);
-      setError(err.message || 'رمز الاستعادة غير صحيح.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  // 5. Set New Password with OTP Token
-  const handleSetNewPasswordWithOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setSuccessMsg(null);
-
-    if (!newPassword || newPassword.length < 6) {
-      setError('يجب ألا تقل كلمة المرور الجديدة عن 6 خانات.');
-      return;
-    }
-
-    if (newPassword !== confirmNewPassword) {
-      setError('كلمتا المرور غير متطابقتين.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    try {
-      setError('خدمة تعيين كلمة المرور بالرمز غير مفعلة حالياً.');
-    } catch (err: any) {
-      console.warn('Set New Password OTP error:', err);
-      setError(err.message || 'فشل تعيين كلمة المرور الجديدة.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  // 6. Resend WhatsApp OTP with Cooldown protection
-  const handleResendOtp = async () => {
-    if (otpCooldown > 0 || isSubmitting) return;
-    setError(null);
-    setSuccessMsg(null);
-
-    setIsSubmitting(true);
-    try {
-      setError('خدمة إعادة إرسال الرمز غير مفعلة حالياً.');
-    } catch (err: any) {
-      console.warn('Resend OTP error:', err);
-      setError(err.message || 'تعذر إعادة إرسال الرمز حالياً، يرجى الانتظار قليلاً.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
 
   // Submit Login using Server Verification + Firebase Authentication (Email/Password)
   const handleLogin = async (e: React.FormEvent) => {
@@ -1594,299 +1403,78 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           )}
 
           {/* ======================================================== */}
-          {/* RESET PASSWORD / FORGOT PASSWORD FLOW */}
+          {/* RESET PASSWORD / FORGOT PASSWORD -> SUPPORT WHATSAPP     */}
           {/* ======================================================== */}
-          {/* ======================================================== */}
-          {/* RESET PASSWORD / FORGOT PASSWORD FLOW (EMAIL RECOVERY via almtflsft@gmail.com) */}
-          {/* ======================================================== */}
-          {mode === 'login' && isResetPasswordMode && (
-            <div className="space-y-4">
-              {/* STEP 1: Request Email Recovery OTP */}
-              {otpStep === 'idle' && (
-                <form onSubmit={handleRequestForgotOtp} className="space-y-4">
-                  <div className="p-4 rounded-2xl bg-indigo-50/90 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 space-y-1.5 text-right">
-                    <div className="flex items-center gap-2 text-indigo-800 dark:text-indigo-300 font-black text-sm">
-                      <div className="w-7 h-7 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs">
-                        <Mail className="w-4 h-4" />
-                      </div>
-                      <span>استعادة كلمة السر عبر البريد الإلكتروني 📧</span>
-                    </div>
-                    <p className="text-xs text-indigo-900/80 dark:text-indigo-300/80 leading-relaxed font-medium">
-                      أدخل رقم هاتفك المسجل على المنصة وبريدك الإلكتروني ليتم إرسال رمز الاسترداد (6 أرقام) إليك فوراً من البريد الرسمي للمنصة{' '}
-                      <strong className="font-mono text-indigo-700 dark:text-indigo-300" dir="ltr">
-                        almtflsft@gmail.com
-                      </strong>
-                      .
-                    </p>
-                  </div>
+          {mode === 'login' && isResetPasswordMode && (() => {
+            const displaySupportPhone = String(supportWhatsapp || '01040672314').trim() || '01040672314';
+            const cleanStudentPhone = (resetPhoneOrEmail || phone).trim();
+            const waNumber = formatSupportWhatsappNumber(displaySupportPhone);
+            const waText = cleanStudentPhone
+              ? `السلام عليكم، نسيت كلمة السر لحسابي في منصة المتفلسفة التعليمية. رقم الهاتف المسجل: ${cleanStudentPhone} — أرجو المساعدة في استعادة كلمة المرور.`
+              : 'السلام عليكم، نسيت كلمة السر لحسابي في منصة المتفلسفة التعليمية وأرجو المساعدة في استعادة كلمة المرور.';
+            const supportWhatsappUrl = `https://wa.me/${waNumber}?text=${encodeURIComponent(waText)}`;
 
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                      رقم هاتف الطالب المسجل بالمنصة:
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="tel"
-                        required
-                        value={resetPhoneOrEmail || phone}
-                        onChange={(e) => setResetPhoneOrEmail(e.target.value)}
-                        placeholder="أدخل رقم الهاتف المسجل (مثال: 010XXXXXXXX)"
-                        className="w-full pl-4 pr-10 py-3 rounded-2xl border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 font-mono text-left bg-white dark:bg-slate-900"
-                        dir="ltr"
-                      />
-                      <Phone className="w-4 h-4 text-indigo-600 absolute right-3.5 top-3.5 pointer-events-none" />
+            return (
+              <div className="space-y-4 animate-fadeIn">
+                <div className="p-4 rounded-2xl bg-emerald-50/90 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-1.5 text-right">
+                  <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-black text-sm">
+                    <div className="w-7 h-7 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-xs">
+                      <MessageCircle className="w-4 h-4" />
                     </div>
+                    <span>استعادة كلمة السر عبر الدعم الفني واتساب</span>
                   </div>
+                  <p className="text-xs text-emerald-900/85 dark:text-emerald-200/90 leading-relaxed font-medium">
+                    في حال نسيان كلمة المرور، سيتم تحويلك مباشرة إلى رقم الدعم الفني على واتساب{' '}
+                    <strong className="font-mono text-emerald-700 dark:text-emerald-300" dir="ltr">
+                      {displaySupportPhone}
+                    </strong>{' '}
+                    لمراجعة حسابك وإعادة تعيين كلمة السر فوراً.
+                  </p>
+                </div>
 
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                      البريد الإلكتروني لاستلام رمز الاسترداد (Gmail):
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="email"
-                        required
-                        value={resetEmail}
-                        onChange={(e) => setResetEmail(e.target.value)}
-                        placeholder="example@gmail.com"
-                        className="w-full pl-4 pr-10 py-3 rounded-2xl border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 font-mono text-left bg-white dark:bg-slate-900"
-                        dir="ltr"
-                      />
-                      <Mail className="w-4 h-4 text-indigo-600 absolute right-3.5 top-3.5 pointer-events-none" />
-                    </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                    رقم هاتف الطالب المسجل بالمنصة (اختياري):
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="tel"
+                      value={resetPhoneOrEmail || phone || ''}
+                      onChange={(e) => setResetPhoneOrEmail(e.target.value)}
+                      placeholder="أدخل رقم الهاتف المسجل (مثال: 010XXXXXXXX)"
+                      className="w-full pl-4 pr-10 py-3 rounded-2xl border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 font-mono text-left bg-white dark:bg-slate-900"
+                      dir="ltr"
+                    />
+                    <Phone className="w-4 h-4 text-emerald-600 absolute right-3.5 top-3.5 pointer-events-none" />
                   </div>
+                </div>
 
+                <a
+                  href={supportWhatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full py-3.5 px-4 rounded-2xl text-white font-black text-sm bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] shadow-md shadow-emerald-200 dark:shadow-none transition-all flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <MessageCircle className="w-4 h-4 shrink-0" />
+                  <span>التواصل مع الدعم الفني واتساب ({displaySupportPhone})</span>
+                </a>
+
+                <div className="text-center pt-2 border-t border-slate-100 dark:border-slate-800">
                   <button
-                    type="submit"
-                    disabled={isSubmitting}
-                    className="w-full py-3.5 rounded-2xl text-white font-black text-sm bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] shadow-md shadow-indigo-200 dark:shadow-none transition-all flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+                    type="button"
+                    onClick={() => {
+                      setIsResetPasswordMode(false);
+                      setError(null);
+                      setSuccessMsg(null);
+                    }}
+                    className="text-xs font-bold text-slate-600 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors cursor-pointer"
                   >
-                    {isSubmitting ? (
-                      <span>جاري إرسال رمز الاسترداد للبريد...</span>
-                    ) : (
-                      <>
-                        <span>إرسال رمز الاسترداد من almtflsft@gmail.com 📧</span>
-                        <ArrowLeft className="w-4 h-4" />
-                      </>
-                    )}
+                    ← العودة إلى تسجيل الدخول
                   </button>
-
-                  <div className="text-center pt-2 border-t border-slate-100 dark:border-slate-800">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsResetPasswordMode(false);
-                        setOtpStep('idle');
-                        setError(null);
-                        setSuccessMsg(null);
-                      }}
-                      className="text-xs font-bold text-slate-600 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors cursor-pointer"
-                    >
-                      ← العودة إلى تسجيل الدخول
-                    </button>
-                  </div>
-                </form>
-              )}
-
-              {/* STEP 2: Enter 6-digit Email OTP */}
-              {otpStep === 'forgot_otp' && (
-                <form onSubmit={handleVerifyForgotOtp} className="space-y-4">
-                  <div className="p-4 rounded-2xl bg-indigo-50/90 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 space-y-2 text-right">
-                    <div className="flex items-center gap-2 text-indigo-800 dark:text-indigo-300 font-black text-sm">
-                      <div className="w-7 h-7 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-xs">
-                        <Mail className="w-4 h-4" />
-                      </div>
-                      <span>تم إرسال رمز الاسترداد إلى بريدك الإلكتروني 📧</span>
-                    </div>
-                    <p className="text-xs text-indigo-900/80 dark:text-indigo-300/80 leading-relaxed font-medium">
-                      تم الإرسال من البريد الرسمي{' '}
-                      <strong className="font-mono text-indigo-700 dark:text-indigo-300" dir="ltr">
-                        almtflsft@gmail.com
-                      </strong>{' '}
-                      إلى:{' '}
-                      <strong className="font-mono text-indigo-700 dark:text-indigo-400 text-sm dir-ltr inline-block">
-                        {otpMaskedPhone || resetEmail}
-                      </strong>
-                    </p>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5 text-center">
-                      أدخل رمز الاسترداد المرسل للبريد (6 أرقام):
-                    </label>
-                    <div className="relative max-w-[260px] mx-auto">
-                      <input
-                        type="text"
-                        required
-                        maxLength={6}
-                        autoFocus
-                        value={otpCode}
-                        onChange={(e) => {
-                          const val = e.target.value.replace(/\D/g, '').slice(0, 6);
-                          setOtpCode(val);
-                        }}
-                        placeholder="••••••"
-                        className="w-full text-center tracking-[0.6em] font-mono text-2xl py-3 rounded-2xl border-2 border-indigo-500/50 focus:border-indigo-600 focus:ring-4 focus:ring-indigo-500/20 bg-indigo-50/30 dark:bg-slate-900 text-slate-900 dark:text-white"
-                        dir="ltr"
-                      />
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={isSubmitting || otpCode.trim().length !== 6}
-                    className="w-full py-3.5 rounded-2xl text-white font-black text-sm bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] shadow-md shadow-indigo-200 dark:shadow-none transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
-                  >
-                    {isSubmitting ? (
-                      <span>جاري التحقق من الرمز...</span>
-                    ) : (
-                      <>
-                        <span>تأكيد رمز الاسترداد والمتابعة 🔐</span>
-                        <ArrowLeft className="w-4 h-4" />
-                      </>
-                    )}
-                  </button>
-
-                  <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-100 dark:border-slate-800">
-                    {otpCooldown > 0 ? (
-                      <span className="text-slate-400 font-medium text-[11px]">
-                        إعادة الإرسال بعد ({otpCooldown}) ثانية
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={handleResendOtp}
-                        disabled={isSubmitting}
-                        className="text-indigo-700 dark:text-indigo-400 font-bold hover:underline flex items-center gap-1 cursor-pointer"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>إعادة إرسال الرمز للبريد الإلكتروني</span>
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOtpStep('idle');
-                        setOtpCode('');
-                        setError(null);
-                        setSuccessMsg(null);
-                      }}
-                      className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 font-bold transition-colors cursor-pointer text-[11px]"
-                    >
-                      تعديل البيانات ✏️
-                    </button>
-                  </div>
-
-                  <div className="text-center">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsResetPasswordMode(false);
-                        setOtpStep('idle');
-                        setError(null);
-                        setSuccessMsg(null);
-                      }}
-                      className="text-xs font-bold text-slate-500 hover:text-indigo-600 transition-colors"
-                    >
-                      ← العودة إلى تسجيل الدخول
-                    </button>
-                  </div>
-                </form>
-              )}
-
-              {/* STEP 3: Set New Password after Email OTP verification */}
-              {otpStep === 'reset_password_new' && (
-                <form onSubmit={handleSetNewPasswordWithOtp} className="space-y-4">
-                  <div className="p-4 rounded-2xl bg-emerald-50/90 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-1.5 text-right">
-                    <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-black text-sm">
-                      <CheckCircle2 className="w-5 h-5 text-emerald-600 fill-emerald-100 dark:fill-emerald-900" />
-                      <span>تم التحقق من رمز البريد الإلكتروني بنجاح!</span>
-                    </div>
-                    <p className="text-xs text-emerald-900/80 dark:text-emerald-300/80 leading-relaxed font-medium">
-                      اكتب الآن كلمة المرور الجديدة لحسابك لتحديثها والدخول بها فوراً.
-                    </p>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                      كلمة المرور الجديدة (6 خانات على الأقل):
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showPassword ? 'text' : 'password'}
-                        required
-                        minLength={6}
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        placeholder="••••••••"
-                        className="w-full pl-11 pr-10 py-3 rounded-2xl border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 font-mono text-left bg-white dark:bg-slate-900"
-                        dir="ltr"
-                      />
-                      <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5 pointer-events-none" />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword((prev) => !prev)}
-                        className="absolute left-3 top-3 text-slate-400 hover:text-indigo-600 transition-colors cursor-pointer p-1"
-                        tabIndex={-1}
-                      >
-                        {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                      تأكيد كلمة المرور الجديدة:
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showPassword ? 'text' : 'password'}
-                        required
-                        minLength={6}
-                        value={confirmNewPassword}
-                        onChange={(e) => setConfirmNewPassword(e.target.value)}
-                        placeholder="••••••••"
-                        className="w-full pl-11 pr-10 py-3 rounded-2xl border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 font-mono text-left bg-white dark:bg-slate-900"
-                        dir="ltr"
-                      />
-                      <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5 pointer-events-none" />
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={isSubmitting || newPassword.length < 6}
-                    className="w-full py-3.5 rounded-2xl text-white font-black text-sm bg-indigo-600 hover:bg-indigo-700 shadow-md shadow-indigo-200 dark:shadow-none transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer active:scale-[0.99]"
-                  >
-                    {isSubmitting ? (
-                      <span>جاري حفظ كلمة المرور...</span>
-                    ) : (
-                      <>
-                        <span>حفظ كلمة المرور والدخول إلى الحساب 🚀</span>
-                        <CheckCircle2 className="w-4 h-4" />
-                      </>
-                    )}
-                  </button>
-
-                  <div className="text-center pt-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsResetPasswordMode(false);
-                        setOtpStep('idle');
-                        setError(null);
-                        setSuccessMsg(null);
-                      }}
-                      className="text-xs font-bold text-slate-600 dark:text-slate-400 hover:text-indigo-600 transition-colors"
-                    >
-                      ← العودة إلى تسجيل الدخول
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
-          )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* ======================================================== */}
           {/* LOGIN FORM (With WhatsApp OTP Option & Screen) */}
@@ -1923,7 +1511,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         type="button"
                         onClick={() => {
                           setIsResetPasswordMode(true);
-                          setOtpStep('idle');
                           setError(null);
                           setSuccessMsg(null);
                           if (phone) {

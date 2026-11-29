@@ -20,10 +20,7 @@ import {
   Moon
 } from 'lucide-react';
 import { User, AppView } from '../types';
-import {
-  loginWithEmail,
-  resetPassword
-} from '../auth';
+import { loginWithEmail } from '../auth';
 import { getSavedUsers, saveCurrentUser } from '../data/initialData';
 import { getClientAuthHeaders, saveServerAuthToken, saveSessionToken } from '../utils/authToken';
 import { getDeviceInfoPayload } from '../utils/deviceFingerprint';
@@ -38,7 +35,16 @@ interface LoginPageProps {
   onToggleTheme?: () => void;
   sessionConflictNotice?: string | null;
   onDismissSessionConflict?: () => void;
+  supportWhatsapp?: string;
 }
+
+const formatSupportWhatsappNumber = (raw?: string) => {
+  const digits = String(raw || '01040672314').replace(/\D/g, '');
+  if (!digits) return '201040672314';
+  if (digits.startsWith('20')) return digits;
+  if (digits.startsWith('0')) return `2${digits}`;
+  return `20${digits}`;
+};
 
 export const LoginPage: React.FC<LoginPageProps> = ({
   onNavigate,
@@ -48,6 +54,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   onToggleTheme,
   sessionConflictNotice,
   onDismissSessionConflict,
+  supportWhatsapp = '01040672314',
 }) => {
   // Input fields
   const [identifier, setIdentifier] = useState('');
@@ -66,18 +73,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  // Forgot password & WhatsApp OTP states
+  // Forgot password redirect state
   const [isForgotMode, setIsForgotMode] = useState(false);
-  const [otpStep, setOtpStep] = useState<'idle' | 'login_otp' | 'forgot_otp' | 'reset_new_password' | 'parent_otp'>('idle');
-  const [otpSessionId, setOtpSessionId] = useState('');
-  const [otpCode, setOtpCode] = useState('');
-  const [otpMaskedPhone, setOtpMaskedPhone] = useState('');
-  const [otpCooldown, setOtpCooldown] = useState(0);
-  const [otpResetToken, setOtpResetToken] = useState('');
-  const [otpTriggerLink, setOtpTriggerLink] = useState('');
-  const [recoveryEmail, setRecoveryEmail] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [forgotPhone, setForgotPhone] = useState('');
 
   // Primary Login Handler
   const handleLogin = async (e: React.FormEvent) => {
@@ -445,7 +443,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               )}
 
               {/* Normal Password Login Form or Parent Portal Passwordless Form */}
-              {!isForgotMode && otpStep === 'idle' && (
+              {!isForgotMode && (
                 roleTab === 'parent' ? (
                   <form
                     onSubmit={async (e) => {
@@ -604,12 +602,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                       type="button"
                       onClick={() => {
                         setIsForgotMode(true);
+                        setForgotPhone(identifier.trim());
                         setError(null);
                         setSuccessMsg(null);
                       }}
                       className="text-[11px] text-[#1769D2] hover:underline transition-colors inline-flex items-center gap-1 font-bold cursor-pointer"
                     >
-                      <Lock className="w-3 h-3" />
+                      <MessageCircle className="w-3 h-3" />
                       <span>نسيت كلمة المرور؟</span>
                     </button>
                   </div>
@@ -617,64 +616,67 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 )
               )}
 
-              {/* Forgot Password Mode via Email */}
-              {isForgotMode && (
-                <div className="space-y-3 animate-fadeIn">
-                  <div className="p-2.5 rounded-xl bg-[#1769D2]/10 border border-[#1769D2]/25 text-[11px] text-[#151515] dark:text-neutral-200 leading-relaxed">
-                    سيتم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني المسجل بالمنصة.
+              {/* Forgot Password Mode -> Technical Support WhatsApp */}
+              {isForgotMode && (() => {
+                const displaySupportPhone = String(supportWhatsapp || '01040672314').trim() || '01040672314';
+                const cleanStudentPhone = (forgotPhone || identifier).trim();
+                const waNumber = formatSupportWhatsappNumber(displaySupportPhone);
+                const waText = cleanStudentPhone
+                  ? `السلام عليكم، نسيت كلمة المرور لحسابي في منصة المتفلسفة التعليمية. رقم الهاتف المسجل: ${cleanStudentPhone} — أرجو المساعدة في استعادة كلمة السر.`
+                  : 'السلام عليكم، نسيت كلمة المرور لحسابي في منصة المتفلسفة التعليمية وأرجو المساعدة في استعادة كلمة السر.';
+                const supportWhatsappUrl = `https://wa.me/${waNumber}?text=${encodeURIComponent(waText)}`;
+
+                return (
+                  <div className="space-y-3 animate-fadeIn">
+                    <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 space-y-1.5 text-right">
+                      <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-black text-xs sm:text-sm">
+                        <MessageCircle className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        <span>استعادة كلمة المرور عبر الدعم الفني واتساب</span>
+                      </div>
+                      <p className="text-[11px] sm:text-xs text-emerald-900/85 dark:text-emerald-200/90 leading-relaxed font-medium">
+                        في حال نسيان كلمة السر، تواصل مباشرة مع فريق الدعم الفني عبر واتساب على الرقم{' '}
+                        <strong className="font-mono" dir="ltr">{displaySupportPhone}</strong>{' '}
+                        ليتم مراجعة بياناتك وإعادة تعيين كلمة المرور فوراً.
+                      </p>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-[11px] font-bold text-neutral-700 dark:text-neutral-300 block">
+                        رقم الهاتف المسجل (اختياري لإدراجه في الرسالة)
+                      </label>
+                      <input
+                        type="tel"
+                        value={forgotPhone}
+                        onChange={(e) => setForgotPhone(e.target.value)}
+                        placeholder="010XXXXXXXX"
+                        className="w-full p-2.5 bg-[#F3F4F6]/70 dark:bg-[#0D0D0F] text-[#151515] dark:text-neutral-100 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs sm:text-sm font-mono text-left focus:outline-none focus:border-emerald-600"
+                        dir="ltr"
+                      />
+                    </div>
+
+                    <a
+                      href={supportWhatsappUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs sm:text-sm cursor-pointer transition-colors flex items-center justify-center gap-2 shadow-sm"
+                    >
+                      <MessageCircle className="w-4 h-4 shrink-0" />
+                      <span>التواصل مع الدعم الفني واتساب ({displaySupportPhone})</span>
+                    </a>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsForgotMode(false);
+                        setError(null);
+                      }}
+                      className="w-full py-1.5 text-xs text-neutral-600 dark:text-neutral-400 hover:text-[#151515] dark:hover:text-white font-bold cursor-pointer"
+                    >
+                      ← العودة لنموذج تسجيل الدخول
+                    </button>
                   </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[11px] font-bold text-neutral-700 dark:text-neutral-300 block">
-                      البريد الإلكتروني المسجل (Gmail)
-                    </label>
-                    <input
-                      type="email"
-                      value={recoveryEmail}
-                      onChange={(e) => setRecoveryEmail(e.target.value)}
-                      placeholder="example@gmail.com"
-                      className="w-full p-2.5 bg-[#F3F4F6]/70 dark:bg-[#0D0D0F] text-[#151515] dark:text-neutral-100 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs sm:text-sm font-mono text-left focus:outline-none focus:border-[#1769D2]"
-                      dir="ltr"
-                    />
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const cleanEmail = recoveryEmail.trim().toLowerCase();
-                      if (!cleanEmail || !cleanEmail.includes('@')) {
-                        setError('يرجى إدخال بريدك الإلكتروني الصحيح (Gmail) لاستلام رابط الاسترداد.');
-                        return;
-                      }
-                      setLoading(true);
-                      setError(null);
-                      try {
-                        await resetPassword(cleanEmail);
-                        setSuccessMsg('تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني بنجاح');
-                      } catch (err: any) {
-                        setError(err.message || 'فشل إرسال رابط الاسترداد عبر البريد الإلكتروني.');
-                      } finally {
-                        setLoading(false);
-                      }
-                    }}
-                    disabled={loading}
-                    className="w-full py-2.5 rounded-xl bg-[#1769D2] hover:bg-[#1254AA] text-white font-extrabold text-xs sm:text-sm cursor-pointer transition-colors"
-                  >
-                    {loading ? 'جارٍ الإرسال...' : 'إرسال رابط استعادة كلمة المرور'}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsForgotMode(false);
-                      setError(null);
-                    }}
-                    className="w-full py-1.5 text-xs text-neutral-600 dark:text-neutral-400 hover:text-[#151515] dark:hover:text-white font-bold cursor-pointer"
-                  >
-                    ← العودة لنموذج تسجيل الدخول
-                  </button>
-                </div>
-              )}
+                );
+              })()}
             </div>
           </div>
         </div>

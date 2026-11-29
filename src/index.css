@@ -4,19 +4,6 @@
   --motafalsifa-sidebar-width: 268px;
 }
 
-.sidebar-aware {
-  width: 100%;
-  margin-right: 0;
-  transition: width 300ms ease, margin-right 300ms ease;
-}
-
-@media (min-width: 768px) {
-  .sidebar-aware {
-    width: calc(100% - var(--motafalsifa-sidebar-width));
-    margin-right: var(--motafalsifa-sidebar-width);
-  }
-}
-
 @variant dark (&:where(.dark, .dark *));
 
 @layer base {

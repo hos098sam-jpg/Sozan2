@@ -55,10 +55,10 @@ import {
   Gift,
   RotateCw,
   BarChart3,
-  Palette
+  Palette,
+  ArrowRight
 } from 'lucide-react';
 import { doc, setDoc } from 'firebase/firestore';
-import { AdminWhatsAppManager } from './AdminWhatsAppManager';
 import { LuckyWheelModal } from './LuckyWheelModal';
 import { ParentWhatsappReportModal, buildDirectParentWhatsappUrl } from './ParentWhatsappReportModal';
 const motafalsifaLogo = '/logo.png';
@@ -133,6 +133,7 @@ interface AdminDashboardProps {
   onOpenAuth: () => void;
   onOpenHomeVisualEditor?: () => void;
   onOpenThemeCustomizer?: () => void;
+  onActiveTabChange?: (tab: string) => void;
 }
 
 type AdminTabType =
@@ -144,7 +145,6 @@ type AdminTabType =
   | 'competitions'
   | 'settings'
   | 'notifications'
-  | 'whatsapp'
   | 'support_chat';
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -160,25 +160,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onUpdateStudents,
   onUpdateSettings,
   onOpenAuth,
-  onOpenHomeVisualEditor,
-  onOpenThemeCustomizer,
+  onActiveTabChange,
 }) => {
-  const [activeTab, setActiveTab] = useState<AdminTabType>('students');
-  const [isFullPageMode, setIsFullPageMode] = useState<boolean>(false);
+  const [activeTab, setActiveTabState] = useState<AdminTabType>('students');
   const [reportModalStudent, setReportModalStudent] = useState<User | null>(null);
 
+  const setActiveTab = (tab: AdminTabType) => {
+    setActiveTabState(tab);
+    onActiveTabChange?.(tab);
+  };
+
   useEffect(() => {
-    if (requestedTab) {
-      setActiveTab(requestedTab as AdminTabType);
-      setIsFullPageMode(true);
+    if (requestedTab === 'lucky_wheel') {
+      setIsLuckyWheelOpen(true);
+    } else if (requestedTab) {
+      setActiveTabState(requestedTab as AdminTabType);
     }
   }, [requestedTab, requestedTabNonce]);
 
-  const openSectionFullPage = (tab: AdminTabType) => {
-    setActiveTab(tab);
-    setIsFullPageMode(true);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
+  useEffect(() => {
+    const handleOpenLuckyWheel = () => {
+      setIsLuckyWheelOpen(true);
+    };
+    window.addEventListener('open-admin-lucky-wheel', handleOpenLuckyWheel);
+    return () => window.removeEventListener('open-admin-lucky-wheel', handleOpenLuckyWheel);
+  }, []);
 
   // --- Feedback Toast ---
   const [feedbackMsg, setFeedbackMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
@@ -1100,7 +1106,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }
 
   return (
-    <div className="space-y-8 animate-fadeIn pb-16">
+    <div className="space-y-8 animate-fadeIn pb-16 min-w-0 w-full">
       {/* Toast Feedback Notification */}
       {feedbackMsg && (
         <div
@@ -1115,345 +1121,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
-      {/* Top Admin Header */}
-      <div className="bg-slate-900 border border-slate-800 rounded-[36px] p-6 sm:p-10 text-white shadow-xl space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <div className="w-14 h-14 rounded-full bg-white flex items-center justify-center shadow-lg shadow-indigo-500/30 border border-indigo-400/50 overflow-hidden shrink-0">
-              <img
-                src={motafalsifaLogo}
-                alt="شعار منصة المتفلسفة "
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-cover"
-              />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-xl sm:text-2xl font-black text-white">لوحة الكنترول والإدارة المركزية</h1>
-                <span className="text-xs font-black bg-amber-400/20 text-amber-300 border border-amber-400/30 px-2.5 py-0.5 rounded-full">
-                  01040672314
-                </span>
-              </div>
-              <p className="text-xs sm:text-sm text-slate-300">
-                منصة المتفلسفة  • المشرف العام: <b>{platformSettings.supervisorName}</b> • متابعة الطلاب، الكورسات، والامتحانات
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            {/* Dedicated Weekly Course Sales & Revenue Button */}
-            <button
-              type="button"
-              onClick={() => openSectionFullPage('weekly_sales')}
-              className="px-5 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs transition-all shadow-lg shadow-emerald-500/25 flex items-center gap-2 cursor-pointer border-2 border-emerald-300"
-              title="عرض عدد الكورسات المباعة للطلاب والأموال الداخلة كل أسبوع بأسبوعه"
-            >
-              <BarChart3 className="w-4 h-4 text-slate-950" />
-              <span>مبيعات الكورسات والأرباح (أسبوع بأسبوع) 💰</span>
-            </button>
-
-            {onOpenHomeVisualEditor && (
-              <button
-                onClick={onOpenHomeVisualEditor}
-                className="px-5 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs transition-all shadow-lg shadow-emerald-500/20 flex items-center gap-2 cursor-pointer"
-                title="فتح الشاشة الرئيسية للمنصة وتعديل أو تحريك أو حذف أو إضافة أي قسم وحفظه لجميع الطلاب"
-              >
-                <Sparkles className="w-4 h-4 text-slate-950" />
-                <span>تعديل وتخصيص الصفحة الرئيسية 🏠✨</span>
-              </button>
-            )}
-
-            {onOpenThemeCustomizer && (
-              <button
-                type="button"
-                onClick={onOpenThemeCustomizer}
-                className="px-5 py-3 rounded-2xl bg-gradient-to-r from-amber-400 via-orange-500 to-amber-500 hover:from-amber-500 hover:to-orange-600 text-slate-950 font-black text-xs transition-all shadow-lg shadow-amber-500/25 flex items-center gap-2 cursor-pointer"
-                title="تعديل ألوان المنصة وصفحات تسجيل الدخول وإنشاء الحساب"
-              >
-                <Palette className="w-4 h-4 text-slate-950" />
-                <span>تعديل الألوان والصفحات 🎨</span>
-              </button>
-            )}
-
-            <button
-              onClick={() => openSectionFullPage('support_chat')}
-              className="px-5 py-3 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs transition-all shadow-lg shadow-indigo-600/20 flex items-center gap-2 cursor-pointer"
-            >
-              <MessageSquare className="w-4 h-4 text-amber-300" />
-              <span>رسائل الدعم الفني للطلاب 💬</span>
-            </button>
-
-            <button
-              onClick={() => openSectionFullPage('notifications')}
-              className="px-5 py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs transition-all shadow-lg shadow-amber-400/20 flex items-center gap-2 cursor-pointer"
-            >
-              <Bell className="w-4 h-4 text-slate-950" />
-              <span>إرسال إشعار للأجهزة 📢</span>
-            </button>
-
-            {!isAdmin && (
-              <button
-                onClick={onOpenAuth}
-                className="px-5 py-3 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition-all shadow-md shadow-amber-400/20 flex items-center gap-2 self-start sm:self-auto"
-              >
-                <Lock className="w-4 h-4" />
-                <span>تسجيل الدخول</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Quick KPI Overview Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 pb-1 border-t border-slate-800/80">
-          <div
-            onClick={() => setActiveTab('analytics')}
-            className="bg-slate-800/60 hover:bg-slate-800 border border-slate-700/60 rounded-2xl p-3 flex items-center justify-between cursor-pointer transition-all group"
-            title="انقر لفتح لوحة التحليلات والإحصائيات"
-          >
-            <div className="space-y-0.5">
-              <span className="text-[11px] font-bold text-slate-400">إجمالي الطلاب المسجلين</span>
-              <div className="text-lg font-black text-white font-mono flex items-center gap-2">
-                <span>{registeredStudents.length.toLocaleString('ar-EG')} طالب</span>
-                <span className="text-[10px] font-bold text-emerald-400 bg-emerald-950/60 px-1.5 py-0.5 rounded-md border border-emerald-800/60">
-                  {activeStudentsCount} نشط
-                </span>
-              </div>
-            </div>
-            <div className="w-9 h-9 rounded-xl bg-indigo-500/20 text-indigo-300 flex items-center justify-center group-hover:scale-105 transition-transform">
-              <Users className="w-5 h-5" />
-            </div>
-          </div>
-
-          <div
-            onClick={() => setActiveTab('analytics')}
-            className="bg-slate-800/60 hover:bg-slate-800 border border-slate-700/60 rounded-2xl p-3 flex items-center justify-between cursor-pointer transition-all group"
-            title="انقر لفتح لوحة التحليلات والإحصائيات"
-          >
-            <div className="space-y-0.5">
-              <span className="text-[11px] font-bold text-slate-400">إجمالي الكورسات المفعلة</span>
-              <div className="text-lg font-black text-white font-mono flex items-center gap-2">
-                <span>{activePublishedCoursesCount} كورس</span>
-                <span className="text-[10px] font-bold text-slate-400">من {courses.length}</span>
-              </div>
-            </div>
-            <div className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center group-hover:scale-105 transition-transform">
-              <BookOpen className="w-5 h-5" />
-            </div>
-          </div>
-
-          <div
-            onClick={() => setActiveTab('analytics')}
-            className="bg-slate-800/60 hover:bg-slate-800 border border-slate-700/60 rounded-2xl p-3 flex items-center justify-between cursor-pointer transition-all group"
-            title="انقر لفتح لوحة التحليلات والإحصائيات"
-          >
-            <div className="space-y-0.5">
-              <span className="text-[11px] font-bold text-slate-400">نسبة الإقبال على المسابقات</span>
-              <div className="text-lg font-black text-amber-400 font-mono flex items-center gap-2">
-                <span>{competitionEngagementRate}%</span>
-                <span className="text-[10px] font-bold text-amber-300 bg-amber-950/60 px-1.5 py-0.5 rounded-md border border-amber-800/60">
-                  {competitions.length} مسابقة
-                </span>
-              </div>
-            </div>
-            <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-300 flex items-center justify-center group-hover:scale-105 transition-transform">
-              <Trophy className="w-5 h-5" />
-            </div>
-          </div>
-        </div>
-
-        {/* Dashboard Tabs Bar */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-2.5 pt-4 border-t border-slate-800">
-          {onOpenHomeVisualEditor && (
-            <button
-              type="button"
-              onClick={onOpenHomeVisualEditor}
-              className="py-3 px-3 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-1.5 bg-gradient-to-r from-emerald-500 to-teal-400 text-slate-950 shadow-md shadow-emerald-500/20 hover:brightness-110 cursor-pointer"
-            >
-              <LayoutGrid className="w-4 h-4 text-slate-950" />
-              <span>تحرير الصفحة الرئيسية 🏠</span>
-            </button>
-          )}
-
-          {onOpenThemeCustomizer && (
-            <button
-              type="button"
-              onClick={onOpenThemeCustomizer}
-              className="py-3 px-3 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-1.5 bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 shadow-md shadow-amber-500/20 hover:brightness-110 cursor-pointer"
-            >
-              <Palette className="w-4 h-4 text-slate-950" />
-              <span>الألوان والصفحات 🎨</span>
-            </button>
-          )}
-
-          <button
-            onClick={() => openSectionFullPage('analytics')}
-            className={`py-3 px-2.5 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-              activeTab === 'analytics'
-                ? 'bg-gradient-to-r from-amber-400 to-amber-500 text-slate-950 shadow-lg shadow-amber-400/20 font-black'
-                : 'bg-slate-800/80 text-amber-300 hover:bg-slate-800'
-            }`}
-          >
-            <BarChart3 className="w-4 h-4 text-amber-400" />
-            <span>الإحصائيات 📊</span>
-          </button>
-
-          <button
-            onClick={() => openSectionFullPage('notifications')}
-            className={`py-3 px-2.5 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-              activeTab === 'notifications'
-                ? 'bg-amber-400 text-slate-950 shadow-md font-black'
-                : 'bg-slate-800/80 text-amber-300 hover:bg-slate-800'
-            }`}
-          >
-            <Bell className="w-4 h-4" />
-            <span>الإشعارات 📢</span>
-          </button>
-          <button
-            onClick={() => openSectionFullPage('students')}
-            className={`py-3 px-2.5 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-              activeTab === 'students'
-                ? 'bg-white text-slate-950 shadow-md'
-                : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            <Users className="w-4 h-4 text-indigo-400" />
-            <span>الطلاب ({registeredStudents.length})</span>
-            {pendingStudentsCount > 0 && (
-              <span className="w-5 h-5 rounded-full bg-amber-500 text-slate-950 text-[10px] flex items-center justify-center font-bold">
-                {pendingStudentsCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            onClick={() => openSectionFullPage('weekly_sales')}
-            className={`py-3 px-2.5 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-              activeTab === 'weekly_sales'
-                ? 'bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-400/25 font-black'
-                : 'bg-slate-800/80 text-emerald-300 hover:bg-slate-800'
-            }`}
-          >
-            <BarChart3 className="w-4 h-4" />
-            <span>مبيعات الكورسات 💰</span>
-          </button>
-
-          <button
-            onClick={() => openSectionFullPage('courses')}
-            className={`py-3 px-2.5 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-              activeTab === 'courses'
-                ? 'bg-white text-slate-950 shadow-md'
-                : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            <BookOpen className="w-4 h-4 text-emerald-400" />
-            <span>الكورسات ({courses.length})</span>
-          </button>
-
-          <button
-            onClick={() => openSectionFullPage('manual_exam')}
-            className={`py-3 px-3 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-              activeTab === 'manual_exam'
-                ? 'bg-white text-slate-950 shadow-md'
-                : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            <FileEdit className="w-4 h-4 text-amber-400" />
-            <span>منشئ الامتحانات اليدوي</span>
-          </button>
-
-          <button
-            onClick={() => openSectionFullPage('competitions')}
-            className={`py-3 px-3 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-              activeTab === 'competitions'
-                ? 'bg-white text-slate-950 shadow-md'
-                : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            <Trophy className="w-4 h-4 text-rose-400" />
-            <span>المسابقات ({competitions.length})</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setLuckyWheelGrade(studentGradeFilter);
-              setIsLuckyWheelOpen(true);
-            }}
-            className="py-3 px-3.5 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-1.5 bg-gradient-to-r from-amber-500 to-amber-400 text-slate-950 shadow-md shadow-amber-500/20 hover:brightness-110 cursor-pointer shrink-0"
-            title="فتح عجلة الحظ لاختيار طالب يكسب في سحب كسبت معانا"
-          >
-            <Gift className="w-4 h-4 text-slate-950" />
-            <span>كسبت معانا! 🎡</span>
-          </button>
-
-          <button
-            onClick={() => openSectionFullPage('settings')}
-            className={`py-3 px-3 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-              activeTab === 'settings'
-                ? 'bg-white text-slate-950 shadow-md'
-                : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            <Sliders className="w-4 h-4 text-slate-400" />
-            <span>الإعدادات</span>
-          </button>
-
-          <button
-            onClick={() => openSectionFullPage('whatsapp')}
-            className={`py-3 px-3 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-              activeTab === 'whatsapp'
-                ? 'bg-indigo-600 text-white shadow-md'
-                : 'bg-slate-800/80 text-indigo-300 hover:bg-slate-800'
-            }`}
-          >
-            <Mail className="w-4 h-4 text-indigo-400" />
-            <span>بريد الاسترداد (almtflsft@gmail.com)</span>
-          </button>
-
-          <button
-            onClick={() => openSectionFullPage('support_chat')}
-            className={`py-3 px-3.5 rounded-2xl text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-              activeTab === 'support_chat'
-                ? 'bg-amber-400 text-slate-950 shadow-md font-black'
-                : 'bg-indigo-600/90 text-white hover:bg-indigo-500 border border-amber-400/50'
-            }`}
-          >
-            <MessageSquare className="w-4 h-4 text-amber-300" />
-            <span>رسائل الدعم الفني المباشر 💬</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Full-Page Dedicated View Wrapper when any admin button is clicked */}
-      {isFullPageMode && (
-        <div className="bg-slate-900 text-white rounded-3xl p-4 sm:px-6 flex flex-wrap items-center justify-between gap-3 shadow-lg border border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="font-black text-xs sm:text-sm">
-              وضع الصفحة الكاملة: {
-                activeTab === 'analytics' ? 'الإحصائيات والتحليلات 📊' :
-                activeTab === 'weekly_sales' ? 'مبيعات الكورسات والأرباح أسبوع بأسبوع 💰' :
-                activeTab === 'notifications' ? 'بث الإشعارات الفورية 📢' :
-                activeTab === 'students' ? 'إدارة الطلاب والحسابات 👨‍🎓' :
-                activeTab === 'courses' ? 'إدارة الكورسات والدروس 📚' :
-                activeTab === 'manual_exam' ? 'منشئ الامتحانات اليدوي 📝' :
-                activeTab === 'competitions' ? 'إدارة المسابقات الكبرى 🏆' :
-                activeTab === 'whatsapp' ? 'إدارة البريد الرسمي لاسترداد كلمة السر (almtflsft@gmail.com) 📧' :
-                activeTab === 'support_chat' ? 'رسائل الدعم الفني المباشر مع الطلاب 💬' :
-                'إعدادات وهوية المنصة ⚙️'
-              }
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setIsFullPageMode(false)}
-            className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-black text-xs transition-all cursor-pointer flex items-center gap-1.5"
-          >
-            <X className="w-3.5 h-3.5" />
-            <span>إغلاق وضع الصفحة الكاملة</span>
-          </button>
-        </div>
-      )}
+      {/* ========================================================================= */}
+      {/* ACTIVE ADMIN SECTION CONTENT                                              */}
+      {/* ========================================================================= */}
 
       {/* ========================================================================= */}
       {/* TAB 0: ANALYTICS & RECHARTS STATISTICAL DASHBOARD */}
@@ -2804,7 +2474,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <div className="flex items-center justify-between pt-0.5">
                           <button
                             onClick={() => {
-                              setSelectedCourseForExam(course.id);
+                              setSelectedCourseForExam(course.id || '');
                               setActiveTab('manual_exam');
                             }}
                             className="text-xs font-black text-indigo-600 hover:text-indigo-800 flex items-center gap-1 cursor-pointer"
@@ -3531,11 +3201,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       {/* TAB 3: MANUAL EXAM BUILDER (منشئ الامتحانات اليدوية) */}
       {/* ========================================================================= */}
       {activeTab === 'manual_exam' && (
-        <div className="bg-white border border-slate-200 rounded-[32px] p-6 sm:p-8 shadow-sm space-y-8">
-          <div className="border-b border-slate-100 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
+        <div className="bg-white border border-slate-200 rounded-[32px] p-4 sm:p-6 lg:p-8 shadow-sm space-y-8 min-w-0 w-full overflow-hidden transition-all duration-300">
+          <div className="border-b border-slate-100 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
+            <div className="min-w-0">
               <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
-                <FileEdit className="w-5 h-5 text-amber-500" />
+                <FileEdit className="w-5 h-5 text-amber-500 shrink-0" />
                 <span>منشئ الامتحانات اليدوي المتقدم (اختياري + مقالي + صور)</span>
               </h3>
               <p className="text-xs text-slate-500">
@@ -3543,7 +3213,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 onClick={() => handleAddQuestionDraft('mcq')}
                 className="px-4 py-2 rounded-2xl bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-black text-xs flex items-center gap-1.5 transition-all"
@@ -3562,11 +3232,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
 
           {/* Exam Target Course & Meta */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-5 rounded-3xl bg-slate-50 border border-slate-200/80">
-            <div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 p-5 rounded-3xl bg-slate-50 border border-slate-200/80 min-w-0">
+            <div className="min-w-0">
               <label className="block text-xs font-bold text-slate-700 mb-1">إضافة الامتحان إلى كورس:</label>
               <select
-                value={selectedCourseForExam}
+                value={selectedCourseForExam ?? ''}
                 onChange={(e) => setSelectedCourseForExam(e.target.value)}
                 className="w-full p-3 rounded-2xl border border-slate-200 text-xs bg-white font-bold text-indigo-900"
               >
@@ -3578,35 +3248,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </select>
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label className="block text-xs font-bold text-slate-700 mb-1">اسم الدرس أو موضوع الامتحان:</label>
               <input
                 type="text"
-                value={manualExamLesson}
+                value={manualExamLesson ?? ''}
                 onChange={(e) => setManualExamLesson(e.target.value)}
                 placeholder="مثال: قانون أوم والمقاومة النوعية"
                 className="w-full p-3 rounded-2xl border border-slate-200 text-xs bg-white"
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div>
+            <div className="grid grid-cols-2 gap-2 min-w-0">
+              <div className="min-w-0">
                 <label className="block text-xs font-bold text-slate-700 mb-1">المدة (دقيقة):</label>
                 <input
                   type="number"
                   min="5"
-                  value={manualExamDuration}
+                  value={manualExamDuration ?? 30}
                   onChange={(e) => setManualExamDuration(Number(e.target.value))}
                   className="w-full p-3 rounded-2xl border border-slate-200 text-xs bg-white font-mono"
                 />
               </div>
-              <div>
+              <div className="min-w-0">
                 <label className="block text-xs font-bold text-slate-700 mb-1">نسبة النجاح %:</label>
                 <input
                   type="number"
                   min="50"
                   max="100"
-                  value={manualExamPassing}
+                  value={manualExamPassing ?? 60}
                   onChange={(e) => setManualExamPassing(Number(e.target.value))}
                   className="w-full p-3 rounded-2xl border border-slate-200 text-xs bg-white font-mono"
                 />
@@ -3615,8 +3285,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
 
           {/* Question Drafts List */}
-          <div className="space-y-6">
-            <h4 className="text-sm font-black text-slate-900 flex items-center justify-between">
+          <div className="space-y-6 min-w-0">
+            <h4 className="text-sm font-black text-slate-900 flex flex-wrap items-center justify-between gap-2">
               <span>أسئلة الامتحان ({questionsDraft.length} أسئلة):</span>
               <span className="text-xs text-slate-400">
                 إجمالي الدرجات: {questionsDraft.reduce((sum, q) => sum + (Number(q.marks) || 0), 0)} درجة
@@ -3626,11 +3296,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {questionsDraft.map((q, qIndex) => (
               <div
                 key={q.id}
-                className="p-6 rounded-3xl border-2 border-slate-200/80 bg-white space-y-4 relative shadow-xs"
+                className="@container p-4 sm:p-6 rounded-3xl border-2 border-slate-200/80 bg-white space-y-4 relative shadow-xs min-w-0 w-full overflow-hidden transition-all duration-300"
               >
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <div className="flex items-center gap-2">
-                    <span className="w-7 h-7 rounded-xl bg-slate-900 text-white font-black text-xs flex items-center justify-center">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 min-w-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-7 h-7 rounded-xl bg-slate-900 text-white font-black text-xs flex items-center justify-center shrink-0">
                       {qIndex + 1}
                     </span>
                     <span
@@ -3642,7 +3312,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-3 shrink-0">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600">
                       <span>الدرجة:</span>
                       <input
@@ -3669,8 +3339,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
 
                 {/* Question Text & Question Image Upload */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="space-y-2">
+                <div className="grid grid-cols-1 @xl:grid-cols-2 gap-4 min-w-0 w-full transition-all duration-300">
+                  <div className="space-y-2 min-w-0 w-full">
                     <label className="block text-xs font-bold text-slate-700">نص أو عنوان السؤال:</label>
                     <textarea
                       rows={3}
@@ -3681,12 +3351,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         setQuestionsDraft(updated);
                       }}
                       placeholder="اكتب صيغة السؤال هنا..."
-                      className="w-full p-3 rounded-2xl border border-slate-200 text-xs"
+                      className="w-full p-3 rounded-2xl border border-slate-200 text-xs resize-y"
                     />
                   </div>
 
-                  <div className="space-y-2">
-                    <label className="block text-xs font-bold text-slate-700 flex items-center justify-between">
+                  <div className="space-y-2 min-w-0 w-full">
+                    <label className="block text-xs font-bold text-slate-700 flex items-center justify-between gap-2">
                       <span>صورة السؤال (مسألة / رسم بياني):</span>
                       {q.questionImage && (
                         <button
@@ -3703,13 +3373,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </label>
 
                     {q.questionImage ? (
-                      <div className="relative h-28 rounded-2xl overflow-hidden border border-slate-200 bg-slate-50">
+                      <div className="relative h-28 w-full rounded-2xl overflow-hidden border border-slate-200 bg-slate-50">
                         <img src={q.questionImage} alt="question" className="w-full h-full object-contain" />
                       </div>
                     ) : (
-                      <div className="p-3 border-2 border-dashed border-slate-200 rounded-2xl text-center space-y-1 bg-slate-50/50">
+                      <div className="w-full p-3 border-2 border-dashed border-slate-200 rounded-2xl text-center space-y-1 bg-slate-50/50">
                         <label className="cursor-pointer text-xs font-bold text-indigo-600 hover:text-indigo-800 flex items-center justify-center gap-1.5">
-                          <Image className="w-4 h-4" />
+                          <Image className="w-4 h-4 shrink-0" />
                           <span>اضغط لرفع صورة السؤال من جهازك</span>
                           <input
                             type="file"
@@ -3732,23 +3402,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                 {/* Question Type Specific Fields */}
                 {q.type === 'mcq' ? (
-                  <div className="space-y-3 pt-2 border-t border-slate-100">
+                  <div className="space-y-3 pt-2 border-t border-slate-100 min-w-0">
                     <label className="block text-xs font-bold text-slate-700">
                       الخيارات الأربعة (حدد الدائرة بجانب الإجابة الصحيحة):
                     </label>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 min-w-0">
                       {q.options.map((opt, optIndex) => {
                         const optImg = q.optionImages?.[optIndex];
                         return (
                           <div
                             key={optIndex}
-                            className={`p-2.5 rounded-2xl border transition-all space-y-2 ${
+                            className={`p-2.5 rounded-2xl border transition-all space-y-2 min-w-0 ${
                               q.correctOptionIndex === optIndex
                                 ? 'border-emerald-500 bg-emerald-50/50'
                                 : 'border-slate-200 bg-slate-50/30'
                             }`}
                           >
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 min-w-0">
                               <input
                                 type="radio"
                                 name={`correct-${q.id}`}
@@ -3758,9 +3428,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   updated[qIndex].correctOptionIndex = optIndex;
                                   setQuestionsDraft(updated);
                                 }}
-                                className="w-4 h-4 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                                className="w-4 h-4 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0"
                               />
-                              <span className="text-xs font-bold text-slate-400 font-mono">
+                              <span className="text-xs font-bold text-slate-400 font-mono shrink-0">
                                 {['أ', 'ب', 'ج', 'د'][optIndex]}:
                               </span>
                               <input
@@ -3771,7 +3441,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   updated[qIndex].options[optIndex] = e.target.value;
                                   setQuestionsDraft(updated);
                                 }}
-                                className="w-full bg-transparent text-xs font-bold text-slate-900 focus:outline-none"
+                                className="min-w-0 flex-1 bg-transparent text-xs font-bold text-slate-900 focus:outline-none"
                                 placeholder={`نص الخيار (${['أ', 'ب', 'ج', 'د'][optIndex]})`}
                               />
                               <label className="px-2 py-1 rounded-lg bg-indigo-100 hover:bg-indigo-200 text-indigo-800 text-[10px] font-black cursor-pointer shrink-0 flex items-center gap-1">
@@ -3826,8 +3496,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 )}
 
                 {/* Model Answer & Model Answer Image */}
-                <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-3 bg-emerald-50/30 p-3.5 rounded-2xl">
-                  <div className="space-y-1">
+                <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-3 bg-emerald-50/30 p-3.5 rounded-2xl min-w-0">
+                  <div className="space-y-1 min-w-0">
                     <label className="block text-xs font-bold text-emerald-900">
                       شرح أو تعليل الإجابة النموذجية:
                     </label>
@@ -3844,8 +3514,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     />
                   </div>
 
-                  <div className="space-y-1">
-                    <label className="block text-xs font-bold text-emerald-900 flex items-center justify-between">
+                  <div className="space-y-1 min-w-0">
+                    <label className="block text-xs font-bold text-emerald-900 flex items-center justify-between gap-2">
                       <span>صورة الإجابة النموذجية (تظهر تحت السؤال):</span>
                       {q.modelAnswerImage && (
                         <button
@@ -3982,7 +3652,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <input
                       type="text"
                       required
-                      value={compTitle}
+                      value={compTitle ?? ''}
                       onChange={(e) => setCompTitle(e.target.value)}
                       placeholder="مثال: تحدي أوائل الفيزياء للثانوية العامة 2027"
                       className="w-full p-3 rounded-2xl border border-slate-200 text-xs"
@@ -3993,7 +3663,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <div>
                       <label className="block text-xs font-bold text-slate-700 mb-1">الصف المستهدف:</label>
                       <select
-                        value={compYear}
+                        value={compYear ?? 'الصف الأول الثانوي'}
                         onChange={(e) => setCompYear(e.target.value)}
                         className="w-full p-3 rounded-2xl border border-slate-200 text-xs bg-white"
                       >
@@ -4010,7 +3680,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <input
                         type="number"
                         min="5"
-                        value={compDuration}
+                        value={compDuration ?? 15}
                         onChange={(e) => setCompDuration(Number(e.target.value))}
                         className="w-full p-3 rounded-2xl border border-slate-200 text-xs font-mono"
                       />
@@ -4021,7 +3691,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <label className="block text-xs font-bold text-slate-700 mb-1">الجائزة / التكريم:</label>
                     <input
                       type="text"
-                      value={compPrize}
+                      value={compPrize ?? ''}
                       onChange={(e) => setCompPrize(e.target.value)}
                       placeholder="مثال: وسام التفوق الذهبي + كورس مجاني مهدى من الإدارة"
                       className="w-full p-3 rounded-2xl border border-slate-200 text-xs"
@@ -4032,7 +3702,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <label className="block text-xs font-bold text-slate-700 mb-1">الوصف:</label>
                     <textarea
                       rows={3}
-                      value={compDesc}
+                      value={compDesc ?? ''}
                       onChange={(e) => setCompDesc(e.target.value)}
                       placeholder="تفاصيل المسابقة والتحدي..."
                       className="w-full p-3 rounded-2xl border border-slate-200 text-xs"
@@ -4620,13 +4290,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
         </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* TAB: WHATSAPP SERVICE MANAGER */}
-      {/* ========================================================================= */}
-      {activeTab === 'whatsapp' && (
-        <AdminWhatsAppManager />
       )}
 
       {/* ========================================================================= */}

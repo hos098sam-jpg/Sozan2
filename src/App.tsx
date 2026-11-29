@@ -6,11 +6,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { 
   Sparkles, 
-  Award, 
-  HeartHandshake, 
   CheckCircle2, 
   ArrowLeft, 
-  Quote, 
   Zap, 
   BookOpen, 
   GraduationCap,
@@ -22,7 +19,7 @@ import {
   Layers,
   MessageCircle,
   ExternalLink,
-  Facebook,
+  Globe,
   AlertCircle,
   RefreshCw,
   Cloud,
@@ -32,8 +29,6 @@ import {
   X
 } from 'lucide-react';
 import {
-  BacBranch,
-  ActiveTab,
   AppView,
   User,
   Course,
@@ -51,13 +46,6 @@ import { CompetitionTakeView } from './components/CompetitionTakeView';
 import { AdminDashboard } from './components/AdminDashboard';
 import { ParentPortalView } from './components/ParentPortalView';
 import { AuthModal } from './components/AuthModal';
-import { Header } from './components/Header';
-import { ChatTutor } from './components/ChatTutor';
-import { LessonSummarizer } from './components/LessonSummarizer';
-import { ExamGenerator } from './components/ExamGenerator';
-import { ProblemSolver } from './components/ProblemSolver';
-import { StudyPlanner } from './components/StudyPlanner';
-import { BookExamsHub } from './components/BookExamsHub';
 import { ForumView } from './components/ForumView';
 import { NotificationsView } from './components/NotificationsView';
 import { MyCoursesView } from './components/MyCoursesView';
@@ -72,7 +60,6 @@ import { TeacherAddCoursePage } from './components/TeacherAddCoursePage';
 import { TeacherStudentsPage } from './components/TeacherStudentsPage';
 import { TeacherStudentProgressPage } from './components/TeacherStudentProgressPage';
 import { TeacherEssayGradingPage } from './components/TeacherEssayGradingPage';
-import { IdentityModal } from './components/IdentityModal';
 import { AndroidInstallModal } from './components/AndroidInstallModal';
 import { FlutterMobileAppPreviewModal } from './components/FlutterMobileAppPreviewModal';
 import { StudentReviewStatus } from './components/StudentReviewStatus';
@@ -122,7 +109,6 @@ import {
   CloudSyncState
 } from './data/initialData';
 import { playNotificationSound } from './utils/notifications';
-import { DAILY_MOTIVATION, IDENTITY_NOTICE } from './data/bacData';
 import { subscribeToAuthChanges, fetchUserProfile, logoutUser, deleteUserFromFirestore, getPendingSignupProfile, db, auth } from './auth';
 import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 
@@ -244,8 +230,6 @@ const defaultSafePlatformSettings: PlatformSettings = {
 
 export default function App() {
   const [currentView, setCurrentView] = useState<AppView>('home');
-  const [activeToolTab, setActiveToolTab] = useState<ActiveTab>('book_exams');
-  const [branch, setBranch] = useState<BacBranch>('scientific');
 
   const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(getSavedPlatformSettings());
   const [courses, setCourses] = useState<Course[]>(getSavedCourses());
@@ -276,7 +260,6 @@ export default function App() {
 
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authInitialMode, setAuthInitialMode] = useState<'login' | 'signup' | 'parent'>('login');
-  const [isIdentityModalOpen, setIsIdentityModalOpen] = useState(false);
   const [isAndroidModalOpen, setIsAndroidModalOpen] = useState(false);
   const [isFlutterAppModalOpen, setIsFlutterAppModalOpen] = useState(false);
   const [isPrivacyTermsModalOpen, setIsPrivacyTermsModalOpen] = useState(false);
@@ -297,7 +280,6 @@ export default function App() {
       const viewParam = urlParams.get('view');
       const paymentStatus = urlParams.get('payment_status');
       const paymentCourseId = urlParams.get('courseId') || urlParams.get('course_id');
-      const isFawaterakCheckout = urlParams.get('fawaterak_checkout');
 
       if (paymentStatus === 'success' || paymentStatus === 'paid') {
         if (currentUser && paymentCourseId) {
@@ -322,12 +304,12 @@ export default function App() {
                 }
                 setPaymentToast({
                   type: 'success',
-                  message: '🎉 تم تأكيد الدفع بنجاح عبر بوابة فواتيرك! تم تفعيل واشتراك الكورس في حسابك.',
+                  message: '🎉 تم تأكيد الدفع بنجاح! تم تفعيل واشتراك الكورس في حسابك.',
                 });
               } else {
                 setPaymentToast({
                   type: 'failed',
-                  message: 'جاري التحقق من حالة الدفع من البوابة، يرجى إعادة تحميل الصفحة أو التواصل مع الدعم إذا تم الخصم.',
+                  message: 'جاري التحقق من حالة الاشتراك، يرجى إعادة تحميل الصفحة أو التواصل مع الدعم الفني.',
                 });
               }
             } catch {
@@ -338,15 +320,6 @@ export default function App() {
             }
           })();
         }
-        if (paymentCourseId) {
-          const matchedCourse = courses.find((c) => c.id === paymentCourseId);
-          if (matchedCourse) {
-            setSelectedCourse(matchedCourse);
-            setCurrentView('course_detail');
-          }
-        }
-        window.history.replaceState({}, document.title, window.location.pathname);
-      } else if (isFawaterakCheckout === '1') {
         if (paymentCourseId) {
           const matchedCourse = courses.find((c) => c.id === paymentCourseId);
           if (matchedCourse) {
@@ -1137,7 +1110,7 @@ export default function App() {
     setCurrentView('course_detail');
     window.scrollTo({ top: 0, behavior: 'smooth' });
     setTimeout(() => {
-      const el = document.getElementById('wallet-checkout') || document.getElementById('fawaterak-checkout');
+      const el = document.getElementById('wallet-checkout') || document.getElementById('free-course-checkout');
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
@@ -1344,7 +1317,7 @@ export default function App() {
         setCurrentView('course_detail');
         window.scrollTo({ top: 0, behavior: 'smooth' });
         setTimeout(() => {
-          const el = document.getElementById('wallet-checkout') || document.getElementById('fawaterak-checkout');
+          const el = document.getElementById('wallet-checkout') || document.getElementById('free-course-checkout');
           if (el) {
             el.scrollIntoView({ behavior: 'smooth', block: 'start' });
           }
@@ -1471,38 +1444,6 @@ export default function App() {
     setSelectedCompetition(competition); setCurrentView('competition_take'); window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const renderBoostTab = () => {
-    return (
-      <div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-8 animate-fadeIn">
-        <div className="bg-white border border-slate-200 rounded-[40px] p-8 sm:p-12 shadow-sm relative overflow-hidden">
-          <div className="relative z-10 max-w-2xl">
-            <div className="inline-flex items-center gap-2 px-4 py-1.5 bg-indigo-50 text-indigo-700 rounded-full text-xs font-black mb-6 tracking-wide border border-indigo-100">
-              <HeartHandshake className="w-4 h-4" /><span>الدعم النفسي والتحفيز المستمر</span>
-            </div>
-            <h2 className="text-3xl sm:text-4xl font-black text-slate-900 leading-tight mb-4">طاقتك النفسية هي وقود التفوق في البكالوريا</h2>
-            <p className="text-base sm:text-lg text-slate-600 leading-relaxed mb-6">تم إعداد هذه الجرعات التحفيزية لتجديد نشاطك اليومي، وتقليل التوتر قبل الامتحانات، مع نصائح ذهبية لتنظيم ساعات النوم والمذاكرة.</p>
-            <div className="flex items-center gap-2 text-xs font-bold text-indigo-600"><Award className="w-4 h-4" /><span>إشراف وتوجيه: الأستاذ {platformSettings.supervisorName}</span></div>
-          </div>
-          <div className="absolute -bottom-20 -left-20 w-80 h-80 bg-indigo-50 rounded-full blur-[100px] opacity-60" />
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {DAILY_MOTIVATION.map((item, idx) => (
-            <div key={idx} className="bg-white border border-slate-200 rounded-[32px] p-8 shadow-sm hover:shadow-md transition-all flex flex-col justify-between space-y-6">
-              <div className="space-y-3">
-                <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center border border-indigo-100"><Quote className="w-6 h-6" /></div>
-                <p className="text-lg font-bold text-slate-900 leading-relaxed">"{item.quote}"</p>
-              </div>
-              <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
-                <span className="text-xs font-black text-indigo-600 px-3 py-1 bg-indigo-50 rounded-full">نصيحة اليوم</span>
-                <span className="text-xs text-slate-400 font-medium">{item.author}</span>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  };
-
   const themeModalNode = (
     <ThemeCustomizerModal
       isOpen={isThemeCustomizerOpen}
@@ -1539,6 +1480,7 @@ export default function App() {
         onToggleTheme={toggleTheme}
         sessionConflictNotice={sessionConflictNotice}
         onDismissSessionConflict={() => setSessionConflictNotice(null)}
+        supportWhatsapp={platformSettings.supportWhatsapp}
       />
     );
   }
@@ -1679,52 +1621,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-white dark:bg-[#0D0D0F] flex flex-col font-sans selection:bg-[#E31B23]/15 selection:text-[#E31B23] text-[#151515] dark:text-[#F4F4F5] transition-colors duration-200">
-      {/* Realtime Cloud Status Banner (only shown if explicit error) */}
-      {cloudSyncNotice && (
-        <div className="bg-emerald-600 text-white px-4 py-2 text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-md">
-          <CheckCircle className="w-4 h-4 shrink-0" />
-          <span>{cloudSyncNotice}</span>
-        </div>
-      )}
-      {cloudStatus.status === 'error' ? (
-        <div className="bg-amber-600 text-white px-4 py-2.5 text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-3 shadow-md">
-          <div className="flex items-center gap-2">
-            <AlertCircle className="w-5 h-5 shrink-0 text-amber-200" />
-            <span>
-              <strong>تنبيه السحابة:</strong> {cloudStatus.errorDetails || 'فشل الاتصال بقاعدة بيانات Firebase. يعمل الموقع حالياً بالبيانات الاحتياطية.'}
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={async () => {
-                const ok = await forcePushAllToFirebase();
-                if (ok) {
-                  setCloudSyncNotice('تمت المزامنة بنجاح مع سحابة Firebase!');
-                  setTimeout(() => setCloudSyncNotice(null), 3500);
-                }
-              }}
-              className="px-3 py-1 bg-white text-amber-900 rounded-lg text-xs font-black hover:bg-amber-100 transition-colors shadow-xs cursor-pointer"
-            >
-              إعادة محاولة المزامنة بالسحابة 🔄
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      <Navbar
-        currentView={currentView}
-        onNavigate={(view) => { setCurrentView(view); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
-        currentUser={currentUser}
-        onLogout={handleLogout}
-        onOpenAuth={handleOpenAuth}
-        platformSettings={platformSettings}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        onOpenFlutterApp={() => setIsFlutterAppModalOpen(true)}
-        onOpenThemeCustomizer={isAdminUser ? () => setIsThemeCustomizerOpen(true) : undefined}
-      />
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-white dark:bg-[#0D0D0F] flex flex-col md:flex-row font-sans selection:bg-[#E31B23]/15 selection:text-[#E31B23] text-[#151515] dark:text-[#F4F4F5] transition-colors duration-200" dir="rtl">
       {currentUser && (
         <AnimatedSidebar
           currentView={currentView}
@@ -1732,10 +1629,69 @@ export default function App() {
           onNavigate={(view) => { setCurrentView(view); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
           onLogout={handleLogout}
           onOpenAuth={handleOpenAuth}
+          activeAdminTab={adminRequestedTab || 'students'}
+          onOpenAdminTab={(tab) => {
+            setAdminRequestedTab(tab);
+            setAdminTabNonce((n) => n + 1);
+            setCurrentView('admin');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onOpenHomeVisualEditor={isAdminUser ? () => {
+            setIsHomeVisualEditorOpen(true);
+            setCurrentView('home');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          } : undefined}
+          onOpenThemeCustomizer={isAdminUser ? () => setIsThemeCustomizerOpen(true) : undefined}
         />
       )}
-      <main className={`${currentUser ? 'sidebar-aware' : ''} flex-1 max-w-7xl w-full px-4 sm:px-6 lg:px-8 py-6 md:max-w-none md:px-6`}>
-        {/* Fawaterak Payment Result Toast Banner */}
+      <div className="flex-1 min-w-0 w-full md:w-auto flex flex-col transition-all duration-300">
+        {/* Realtime Cloud Status Banner (only shown if explicit error) */}
+        {cloudSyncNotice && (
+          <div className="bg-emerald-600 text-white px-4 py-2 text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-md">
+            <CheckCircle className="w-4 h-4 shrink-0" />
+            <span>{cloudSyncNotice}</span>
+          </div>
+        )}
+        {cloudStatus.status === 'error' ? (
+          <div className="bg-amber-600 text-white px-4 py-2.5 text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-3 shadow-md">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-5 h-5 shrink-0 text-amber-200" />
+              <span>
+                <strong>تنبيه السحابة:</strong> {cloudStatus.errorDetails || 'فشل الاتصال بقاعدة بيانات Firebase. يعمل الموقع حالياً بالبيانات الاحتياطية.'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await forcePushAllToFirebase();
+                  if (ok) {
+                    setCloudSyncNotice('تمت المزامنة بنجاح مع سحابة Firebase!');
+                    setTimeout(() => setCloudSyncNotice(null), 3500);
+                  }
+                }}
+                className="px-3 py-1 bg-white text-amber-900 rounded-lg text-xs font-black hover:bg-amber-100 transition-colors shadow-xs cursor-pointer"
+              >
+                إعادة محاولة المزامنة بالسحابة 🔄
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        <Navbar
+          currentView={currentView}
+          onNavigate={(view) => { setCurrentView(view); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+          currentUser={currentUser}
+          onLogout={handleLogout}
+          onOpenAuth={handleOpenAuth}
+          platformSettings={platformSettings}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          onOpenFlutterApp={() => setIsFlutterAppModalOpen(true)}
+          onOpenThemeCustomizer={isAdminUser ? () => setIsThemeCustomizerOpen(true) : undefined}
+        />
+        <main className="flex-1 min-w-0 w-full overflow-x-clip px-4 sm:px-6 lg:px-8 py-6 md:px-6 transition-all duration-300">
+        {/* Payment Result Toast Banner */}
         {paymentToast && (
           <div className={`mb-6 p-4 sm:p-5 rounded-3xl text-white shadow-xl flex items-center justify-between gap-4 border animate-fadeIn ${
             paymentToast.type === 'success'
@@ -1985,6 +1941,7 @@ export default function App() {
                   window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
                 onOpenThemeCustomizer={() => setIsThemeCustomizerOpen(true)}
+                onActiveTabChange={(tab) => setAdminRequestedTab(tab)}
               />
             )}
             {currentView === 'teacher_dashboard' && (
@@ -2048,24 +2005,10 @@ export default function App() {
               )
             )}
             {currentView === 'parent_portal' && <ParentPortalView parentPhone={currentUser?.phone || ''} linkedStudents={currentUser?.linkedStudents && currentUser.linkedStudents.length > 0 ? currentUser.linkedStudents : students.filter((s) => (s.parentPhone && currentUser?.phone && s.parentPhone.replace(/\s+/g, '') === currentUser.phone.replace(/\s+/g, '')) || (s.fatherPhone && currentUser?.phone && s.fatherPhone.replace(/\s+/g, '') === currentUser.phone.replace(/\s+/g, '')) || (s.motherPhone && currentUser?.phone && s.motherPhone.replace(/\s+/g, '') === currentUser.phone.replace(/\s+/g, '')) || (s.phone && currentUser?.phone && s.phone.replace(/\s+/g, '') === currentUser.phone.replace(/\s+/g, '')))} allCourses={courses} platformSettings={platformSettings} onLogout={handleLogout} onBackToHome={() => setCurrentView('home')} />}
-            {currentView === 'smart_tools' && (
-              <div className="space-y-6 animate-fadeIn">
-                <Header activeTab={activeToolTab} onTabChange={setActiveToolTab} branch={branch} onBranchChange={setBranch} onShowIdentityModal={() => setIsIdentityModalOpen(true)} onShowAndroidModal={() => setIsAndroidModalOpen(true)} />
-                <div className="pt-2">
-                  {activeToolTab === 'tutor' && <ChatTutor branch={branch} onShowIdentityModal={() => setIsIdentityModalOpen(true)} />}
-                  {activeToolTab === 'book_exams' && <BookExamsHub branch={branch} />}
-                  {activeToolTab === 'summarizer' && <LessonSummarizer branch={branch} />}
-                  {activeToolTab === 'exams' && <ExamGenerator branch={branch} />}
-                  {activeToolTab === 'solver' && <ProblemSolver branch={branch} />}
-                  {activeToolTab === 'planner' && <StudyPlanner branch={branch} />}
-                  {activeToolTab === 'boost' && renderBoostTab()}
-                </div>
-              </div>
-            )}
           </>
         )}
       </main>
-      <footer className={`${currentUser ? 'sidebar-aware' : ''} mt-auto border-t border-neutral-200 bg-[#F3F4F6] text-[#151515] transition-colors duration-200 dark:border-neutral-800 dark:bg-[#121216] dark:text-neutral-200 theme-surface`}>
+      <footer className="mt-auto border-t border-neutral-200 bg-[#F3F4F6] text-[#151515] transition-colors duration-200 dark:border-neutral-800 dark:bg-[#121216] dark:text-neutral-200 theme-surface">
         <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
           <div className="grid grid-cols-1 gap-10 md:grid-cols-12">
             <div className="space-y-4 md:col-span-8">
@@ -2095,7 +2038,7 @@ export default function App() {
                   className="inline-flex items-center gap-1.5 rounded-xl border border-neutral-300 bg-white px-3 py-1.5 font-bold text-[#151515] transition-colors hover:border-[#1769D2] hover:text-[#1769D2] dark:border-neutral-700 dark:bg-[#18181D] dark:text-neutral-200 dark:hover:border-[#1769D2]"
                   title="صفحة فيسبوك المتفلسفة"
                 >
-                  <Facebook className="h-3.5 w-3.5 text-[#1769D2]" />
+                  <Globe className="h-3.5 w-3.5 text-[#1769D2]" />
                   <span>فيسبوك: المتفلسفة</span>
                 </a>
                 <a
@@ -2105,7 +2048,7 @@ export default function App() {
                   className="inline-flex items-center gap-1.5 rounded-xl border border-neutral-300 bg-white px-3 py-1.5 font-bold text-[#151515] transition-colors hover:border-[#1769D2] hover:text-[#1769D2] dark:border-neutral-700 dark:bg-[#18181D] dark:text-neutral-200 dark:hover:border-[#1769D2]"
                   title="جروب طلاب المتفلسفة"
                 >
-                  <Facebook className="h-3.5 w-3.5 text-[#1769D2]" />
+                  <Globe className="h-3.5 w-3.5 text-[#1769D2]" />
                   <span>جروب الطلاب</span>
                 </a>
                 <a
@@ -2198,8 +2141,8 @@ export default function App() {
           </div>
         </div>
       </footer>
-      <AuthModal isOpen={isAuthModalOpen} initialMode={authInitialMode} onClose={() => setIsAuthModalOpen(false)} onAuthSuccess={handleAuthSuccess} />
-      <IdentityModal isOpen={isIdentityModalOpen} onClose={() => setIsIdentityModalOpen(false)} />
+      </div>
+      <AuthModal isOpen={isAuthModalOpen} initialMode={authInitialMode} onClose={() => setIsAuthModalOpen(false)} onAuthSuccess={handleAuthSuccess} supportWhatsapp={platformSettings.supportWhatsapp} />
       <AndroidInstallModal isOpen={isAndroidModalOpen} onClose={() => setIsAndroidModalOpen(false)} />
       <FlutterMobileAppPreviewModal isOpen={isFlutterAppModalOpen} onClose={() => setIsFlutterAppModalOpen(false)} currentUser={currentUser} />
       <PrivacyTermsModal isOpen={isPrivacyTermsModalOpen} initialTab={privacyTermsInitialTab} onClose={() => setIsPrivacyTermsModalOpen(false)} />

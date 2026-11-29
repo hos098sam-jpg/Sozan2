@@ -55,7 +55,7 @@ export const TeacherAddCoursePage: React.FC<TeacherAddCoursePageProps> = ({
   const [courseTitle, setCourseTitle] = useState(existingCourse?.title || '');
   const [courseType, setCourseType] = useState<CourseType>(existingCourse?.courseType || 'integrated');
   const [courseYear, setCourseYear] = useState<SchoolYearGrade>(existingCourse?.schoolYear as SchoolYearGrade || 'الصف الأول الثانوي');
-  const [courseDivision, setCourseDivision] = useState<string>(existingCourse?.division || teacherSpecialty);
+  const [courseDivision, setCourseDivision] = useState<string>(existingCourse?.division || teacherSpecialty || 'عام لجميع الشعب');
   const [coursePrice, setCoursePrice] = useState<number>(existingCourse?.price || 0);
   const [coursePaymentPhone, setCoursePaymentPhone] = useState<string>(existingCourse?.paymentPhone || '');
   const [coursePaymentQrCode, setCoursePaymentQrCode] = useState<string>(existingCourse?.paymentQrCode || '');
@@ -321,7 +321,7 @@ export const TeacherAddCoursePage: React.FC<TeacherAddCoursePageProps> = ({
                 {teacherSpecialty && teacherSpecialty !== 'عام لجميع الشعب' ? (
                   <input
                     type="text"
-                    value={teacherSpecialty}
+                    value={teacherSpecialty || ''}
                     disabled
                     className="w-full p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-xs font-bold text-right disabled:opacity-75"
                   />

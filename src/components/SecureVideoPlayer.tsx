@@ -516,8 +516,7 @@ export const SecureVideoPlayer: React.FC<SecureVideoPlayerProps> = ({
       isTeraBox ||
       isAvcaption ||
       isOneDriveEmbed ||
-      Boolean(extractDoodStreamId(effectiveRawUrl) || (video as any)?.sourceType === 'doodstream') ||
-      /sharepoint\.com|onedrive\.live\.com|mediadelivery\.net|bunnycdn\.com|b-cdn\.net|wistia\.com|loom\.com|ok\.ru|vk\.com|streamable\.com|vidyard\.com|cloudflarestream\.com|mux\.com|dailymotion\.com|facebook\.com|tiktok\.com|instagram\.com|twitch\.tv|rumble\.com|odysee\.com|bilibili\.com|rutube\.ru|sproutvideo\.com|jwplayer\.com|vdocipher\.com|gumlet\.io|brightcove\.net|kaltura\.com|panopto\.com|peertube/i.test(effectiveRawUrl))
+      (!effectiveRawUrl.includes('stream.mux.com') && /sharepoint\.com|onedrive\.live\.com|mediadelivery\.net|bunnycdn\.com|b-cdn\.net|wistia\.com|loom\.com|ok\.ru|vk\.com|streamable\.com|vidyard\.com|cloudflarestream\.com|mux\.com|dailymotion\.com|facebook\.com|tiktok\.com|instagram\.com|twitch\.tv|rumble\.com|odysee\.com|bilibili\.com|rutube\.ru|sproutvideo\.com|jwplayer\.com|vdocipher\.com|gumlet\.io|brightcove\.net|kaltura\.com|panopto\.com|peertube/i.test(effectiveRawUrl)))
   );
 
   // Convert raw URL into an obfuscated platform-only internal stream URL

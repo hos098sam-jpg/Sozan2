@@ -519,7 +519,6 @@ export type AppView =
   | 'teacher_grading'
   | 'teacher_profile'
   | 'assistant_workspace'
-  | 'smart_tools'
   | 'notifications'
   | 'privacy'
   | 'terms';
@@ -562,15 +561,6 @@ export interface ForumPost {
   likedBy?: string[];
   viewsCount?: number;
 }
-
-export type ActiveTab = 
-  | 'tutor'       // المساعد الذكي والشرح المبسط
-  | 'book_exams'  // رفع كتاب PDF والامتحانات التفاعلية والتصحيح الفوري
-  | 'summarizer'  // تلخيص الدروس بدون حشو
-  | 'exams'       // نماذج الامتحانات والحل النموذجي
-  | 'solver'      // حل المسائل خطوة بخطوة
-  | 'planner'     // منظم الجدول الدراسي
-  | 'boost';      // الدعم النفسي والتحفيز
 
 export interface Coupon {
   id: string;

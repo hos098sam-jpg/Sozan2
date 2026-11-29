@@ -68,6 +68,12 @@ import {
   getUnifiedHlsSegmentBuffer,
   getFastStartMp4HeaderAndMeta,
 } from "./githubHlsService";
+import {
+  createMuxDirectUpload,
+  getMuxUploadStatus,
+  getMuxAsset,
+  uploadLocalFileToMux,
+} from "./muxService";
 
 // ============================================================================
 // 0. SERVER-SIDE PERSISTENCE FILE PATHS & CACHES (Declared at top level)
@@ -13240,6 +13246,48 @@ function getOrRestoreGhHlsSession(sessionId: string) {
   } catch {}
   return null;
 }
+
+// ============================================================================
+// MUX VIDEO (dashboard.mux.com) PERMANENT SECURE API
+// ============================================================================
+app.post("/api/mux/upload/init", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+  try {
+    const title = String(req.body?.title || "فيديو تعليمي").trim();
+    const result = await createMuxDirectUpload(title);
+    return res.json({
+      success: true,
+      uploadId: result.uploadId,
+      uploadUrl: result.uploadUrl,
+      assetId: result.assetId,
+    });
+  } catch (err: any) {
+    console.error("[Mux Init Error]", err);
+    return res.status(500).json({
+      success: false,
+      error: err?.message || "فشل إنشاء جلسة الرفع على سحابة Mux.",
+    });
+  }
+});
+
+app.get("/api/mux/upload/:uploadId/status", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+  try {
+    const uploadId = req.params.uploadId;
+    const status = await getMuxUploadStatus(uploadId);
+    return res.json(status);
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || "فشل التحقق من حالة الفيديو" });
+  }
+});
+
+app.get("/api/mux/asset/:assetId", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+  try {
+    const assetId = req.params.assetId;
+    const asset = await getMuxAsset(assetId);
+    return res.json(asset);
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || "فشل جلب تفاصيل الفيديو من Mux" });
+  }
+});
 
 // 1. Initialize temporary chunked upload before AES-128 slicing
 app.post("/api/github-hls/upload/init", verifyFirebaseToken, requireRestrictedTeacher, (req, res) => {
