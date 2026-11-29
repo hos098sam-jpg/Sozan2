@@ -5,7 +5,6 @@ import fs from "fs";
 import path from "path";
 import multer from "multer";
 import FormData from "form-data";
-import { GoogleGenAI } from "@google/genai";
 import { initializeApp as initAdminApp, getApps as getAdminApps, cert } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
@@ -220,7 +219,7 @@ export function initFirebaseAdmin() {
       const parsedKey = JSON.parse(serviceAccountKey);
       adminApp = initAdminApp({
         credential: cert(parsedKey),
-        projectId: parsedKey.project_id || "alesraa-academy",
+        projectId: parsedKey.project_id || "gen-lang-client-0904615606",
       });
       adminHasValidServiceAccount = true;
       console.log("✅ [Firebase Admin] Successfully initialized with service account credentials.");
@@ -234,7 +233,7 @@ export function initFirebaseAdmin() {
   // (Do NOT use applicationDefault() in Cloud Run to prevent gRPC 7 PERMISSION_DENIED errors)
   try {
     adminApp = initAdminApp({
-      projectId: process.env.VITE_FIREBASE_PROJECT_ID || "alesraa-academy",
+      projectId: process.env.VITE_FIREBASE_PROJECT_ID || "gen-lang-client-0904615606",
     });
     adminHasValidServiceAccount = false;
     return adminApp;
@@ -259,8 +258,8 @@ export function getSafeFirestore() {
 // ----------------------------------------------------------------------------
 // Firestore REST API fallback (Uses Web API Key for reliable document reads)
 // ----------------------------------------------------------------------------
-const FIREBASE_API_KEY = process.env.VITE_FIREBASE_API_KEY || "AIzaSyDdwnLfJbsQ8hbXP-CzocjaejmvYC4FOh4";
-const FIREBASE_PROJECT_ID = process.env.VITE_FIREBASE_PROJECT_ID || "alesraa-academy";
+const FIREBASE_API_KEY = process.env.VITE_FIREBASE_API_KEY || "AIzaSyCMQ8OcpADlcfQTuGiCez1C6snFwYyAGVU";
+const FIREBASE_PROJECT_ID = process.env.VITE_FIREBASE_PROJECT_ID || "gen-lang-client-0904615606";
 
 export function unwrapFirestoreValue(val: any): any {
   if (!val) return null;
@@ -407,16 +406,27 @@ export async function syncToFirestoreRest(docName: string, data: any, idToken?: 
         updatedAt: { stringValue: new Date().toISOString() },
       },
     };
-    const res = await axios.patch(url, payload, {
-      headers,
-      timeout: 8000,
-    });
+    let res: any;
+    try {
+      res = await axios.patch(url, payload, {
+        headers,
+        timeout: 8000,
+      });
+    } catch (patchErr: any) {
+      if (patchErr?.response?.status === 404) {
+        const createUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/al_motafalsifa_data?documentId=${docName}&key=${FIREBASE_API_KEY}`;
+        res = await axios.post(createUrl, payload, {
+          headers,
+          timeout: 8000,
+        });
+      } else {
+        throw patchErr;
+      }
+    }
     return res.status >= 200 && res.status < 300;
   } catch (err: any) {
-    // When strict Firestore rules (firestore.rules) are active, unauthenticated REST calls return 403 by design
-    // while authenticated client SDK or local server disk persistence handles the write seamlessly.
     const status = err?.response?.status;
-    if (status === 403 || status === 401 || String(err?.message || "").includes("403")) {
+    if (status === 403 || status === 401 || status === 404 || String(err?.message || "").includes("403") || String(err?.message || "").includes("404")) {
       return false;
     }
     console.debug(`[Firestore REST Sync] Notice for ${docName}:`, err?.message || err);
@@ -668,26 +678,11 @@ export async function findUserByPhoneOrEmail(identifier: string): Promise<{
 }
 
 // ============================================================================
-// 2. GEMINI AI CLIENT & CONFIGURATION
+// 2. GEMINI AI CLIENT & CONFIGURATION (DISABLED PER USER REQUEST)
 // ============================================================================
 
-let aiClient: GoogleGenAI | null = null;
-export function getAI(): GoogleGenAI {
-  if (!aiClient) {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      throw new Error("GEMINI_API_KEY environment variable is required");
-    }
-    aiClient = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          "User-Agent": "aistudio-build",
-        },
-      },
-    });
-  }
-  return aiClient;
+export function getAI(): any {
+  throw new Error("تم إيقاف خدمات الذكاء الاصطناعي (Gemini API) نهائياً بناءً على طلب الإدارة.");
 }
 
 export const BAC_SYSTEM_INSTRUCTION = `
@@ -755,8 +750,8 @@ export function rateLimiter(limit: number, windowMs: number) {
 const defaultAllowedOrigins = [
   "https://motafalsifa.vercel.app",
   "https://al-motafalsifa.firebaseapp.com",
-  "https://alesraa-academy.firebaseapp.com",
-  "https://alesraa-academy.web.app",
+  "https://gen-lang-client-0904615606.firebaseapp.com",
+  "https://gen-lang-client-0904615606.web.app",
 ];
 
 function getCorsOrigin(originHeader?: string): string | null {
@@ -13901,7 +13896,7 @@ rm -rf /tmp/motafalsifa_web_deploy && mkdir -p /tmp/motafalsifa_web_deploy
 cd /tmp/motafalsifa_web_deploy
 curl -sL "${hostOrigin}/api/hosting-bundle.tar.gz" -o bundle.tar.gz
 tar -xzf bundle.tar.gz
-npx --yes firebase-tools deploy --only hosting --project alesraa-academy
+npx --yes firebase-tools deploy --only hosting --project gen-lang-client-0904615606
 echo "✅ تم تفعيل الدومين الرسمي بنجاح: https://motafalsifa.vercel.app"
 `;
   res.setHeader("Content-Type", "text/plain; charset=utf-8");

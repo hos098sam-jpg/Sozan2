@@ -10,16 +10,15 @@ import {
 } from "firebase/firestore";
 import { getStorage } from "firebase/storage";
 
-// Official Cloud Firebase Config for Al-Motafalsifa Platform (alesraa-academy)
+// Official Cloud Firebase Config for Al-Motafalsifa Platform (gen-lang-client-0904615606)
 export const firebaseConfig = {
-  apiKey: "AIzaSyDdwnLfJbsQ8hbXP-CzocjaejmvYC4FOh4",
-  authDomain: "alesraa-academy.firebaseapp.com",
-  databaseURL: "https://alesraa-academy-default-rtdb.firebaseio.com",
-  projectId: "alesraa-academy",
-  storageBucket: "alesraa-academy.firebasestorage.app",
-  messagingSenderId: "158593983527",
-  appId: "1:158593983527:web:4646886c1bd03491109a02",
-  measurementId: "G-KQ152GCF4W",
+  apiKey: "AIzaSyCMQ8OcpADlcfQTuGiCez1C6snFwYyAGVU",
+  authDomain: "gen-lang-client-0904615606.firebaseapp.com",
+  databaseURL: "https://gen-lang-client-0904615606-default-rtdb.firebaseio.com",
+  projectId: "gen-lang-client-0904615606",
+  storageBucket: "gen-lang-client-0904615606.firebasestorage.app",
+  messagingSenderId: "924378702653",
+  appId: "1:924378702653:web:fe2a3f1f190a4ffb2e5b54"
 };
 
 export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);

@@ -3873,7 +3873,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
                       <span>إدارة قاعدة البيانات السحابية الدائمة (Firebase Firestore)</span>
                       <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
-                        alesraa-academy
+                        gen-lang-client-0904615606
                       </span>
                     </h4>
                     <p className="text-xs text-slate-500">
@@ -4020,7 +4020,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
                 <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-center">
                   <span className="text-slate-400 text-[11px] block">مشروع Firebase</span>
-                  <span className="text-xs font-mono font-black text-indigo-600 block mt-1">alesraa-academy</span>
+                  <span className="text-xs font-mono font-black text-indigo-600 block mt-1">gen-lang-client-0904615606</span>
                 </div>
               </div>
             </div>

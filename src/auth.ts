@@ -29,13 +29,13 @@ import { getSecureCache, setSecureCache } from './utils/secureStorage';
 import { getDeviceInfoPayload } from './utils/deviceFingerprint';
 
 const firebaseConfig = {
-  apiKey: "AIzaSyDdwnLfJbsQ8hbXP-CzocjaejmvYC4FOh4",
-  authDomain: "alesraa-academy.firebaseapp.com",
-  projectId: "alesraa-academy",
-  storageBucket: "alesraa-academy.firebasestorage.app",
-  messagingSenderId: "158593983527",
-  appId: "1:158593983527:web:4646886c1bd03491109a02",
-  measurementId: "G-KQ152GCF4W"
+  apiKey: "AIzaSyCMQ8OcpADlcfQTuGiCez1C6snFwYyAGVU",
+  authDomain: "gen-lang-client-0904615606.firebaseapp.com",
+  databaseURL: "https://gen-lang-client-0904615606-default-rtdb.firebaseio.com",
+  projectId: "gen-lang-client-0904615606",
+  storageBucket: "gen-lang-client-0904615606.firebasestorage.app",
+  messagingSenderId: "924378702653",
+  appId: "1:924378702653:web:fe2a3f1f190a4ffb2e5b54"
 };
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
@@ -58,7 +58,7 @@ export function getFriendlyAuthErrorMessage(errorCode: string): string {
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
     case 'auth/user-not-found':
-      return 'البريد الإلكتروني أو كلمة المرور غير صحيحة. يرجى التأكد من صحة البيانات أو استعادة كلمة المرور.';
+      return 'بيانات تسجيل الدخول غير صحيحة، يرجى التأكد من البريد/رقم الهاتف وكلمة المرور.';
     case 'auth/email-already-in-use':
       return 'البريد الإلكتروني مسجل مسبقاً في المنصة، يرجى تسجيل الدخول بدلاً من إنشاء حساب جديد.';
     case 'auth/weak-password':

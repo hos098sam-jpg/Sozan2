@@ -2,13 +2,18 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // ========================= HELPERS =========================
-    function isAuthenticated() {
+    // ========================= GLOBAL DEFAULT DENY =========================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ========================= CORE HELPERS =========================
+    function isSignedIn() {
       return request.auth != null;
     }
 
     function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
+      return isSignedIn() && request.auth.uid == userId;
     }
 
     function isValidId(id) {
@@ -18,14 +23,31 @@ service cloud.firestore {
         && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidShortText(val, maxLen) {
+      return val is string
+        && val.size() >= 1
+        && val.size() <= maxLen;
+    }
+
+    function isValidOptionalText(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    // Verified email is MANDATORY for email-based admin & owner-teacher checks
     function isEmailVerifiedAdmin() {
-      return isAuthenticated()
+      return isSignedIn()
         && request.auth.token.email == 'hos098sam@gmail.com'
         && request.auth.token.email_verified == true;
     }
 
+    function isEmailVerifiedTeacher() {
+      return isSignedIn()
+        && request.auth.token.email == 'almtflsft@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
     function isAdmin() {
-      return isAuthenticated() && (
+      return isSignedIn() && (
         request.auth.token.admin == true ||
         request.auth.token.role == 'admin' ||
         isEmailVerifiedAdmin() ||
@@ -33,66 +55,171 @@ service cloud.firestore {
       );
     }
 
-    // 1. تبسيط التحقق من المدرس لتوفير آلاف القراءات المجانية
     function isTeacher() {
-      return isAuthenticated() && (
+      return isSignedIn() && (
         request.auth.token.role == 'teacher' ||
-        isAdmin()
-      );
-    }
-
-    function isParent() {
-      return isAuthenticated() && (
-        request.auth.token.role == 'parent' ||
-        exists(/databases/$(database)/documents/parents/$(request.auth.uid))
+        isEmailVerifiedTeacher() ||
+        isAdmin() ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher'
+         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active')
       );
     }
 
     function isParentOf(studentId) {
-      return isParent()
+      return isSignedIn()
+        && isValidId(studentId)
         && exists(/databases/$(database)/documents/parents/$(request.auth.uid))
+        && get(/databases/$(database)/documents/parents/$(request.auth.uid)).data.linkedStudentIds is list
         && studentId in get(/databases/$(database)/documents/parents/$(request.auth.uid)).data.linkedStudentIds;
     }
 
-    // 2. السماح بتسجيل طلاب كل الصفوف الدراسية (بدل حصرهم في أولى ثانوي فقط)
+    function isEnrolledInCourse(courseId) {
+      return isSignedIn()
+        && isValidId(courseId)
+        && (
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+           && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.enrolledCourseIds is list
+           && courseId in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.enrolledCourseIds)
+          ||
+          (exists(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + courseId))
+           && get(/databases/$(database)/documents/enrollments/$(request.auth.uid + '_' + courseId)).data.status == 'active')
+        );
+    }
+
+    function isPublishedFreeCourse(courseId) {
+      return isValidId(courseId)
+        && exists(/databases/$(database)/documents/courses/$(courseId))
+        && get(/databases/$(database)/documents/courses/$(courseId)).data.isPublished == true
+        && get(/databases/$(database)/documents/courses/$(courseId)).data.price == 0;
+    }
+
+    // ========================= USER PAYLOAD VALIDATORS =========================
     function isValidPublicStudentCreate(userId) {
       return isValidId(userId)
         && isOwner(userId)
-        && request.resource.data.name is string
-        && request.resource.data.name.size() >= 1
-        && request.resource.data.name.size() <= 120
-        && !request.resource.data.keys().hasAny(['password', 'admin', 'isAdmin'])
+        && !exists(/databases/$(database)/documents/users/$(userId))
+        && request.resource.data.keys().hasAll(['id', 'name', 'role', 'status', 'schoolYear'])
+        && request.resource.data.keys().hasOnly([
+          'uid', 'id', 'name', 'firstName', 'secondName', 'thirdName', 'lastName',
+          'email', 'phone', 'parentPhone', 'fatherPhone', 'motherPhone', 'nationalId',
+          'governorate', 'schoolName', 'educationSystem', 'division', 'religion', 'gender',
+          'schoolYear', 'role', 'platform', 'status', 'emailVerified', 'isOnline',
+          'currentDeviceId', 'currentDeviceName', 'device_fingerprint',
+          'current_session_token', 'activeSessionId',
+          'enrolledCourseIds', 'walletBalance', 'examResults',
+          'avatarUrl', 'photoURL', 'authProvider',
+          'createdAt', 'updatedAt', 'registeredAt', 'lastLoginAt'
+        ])
+        && !request.resource.data.keys().hasAny([
+          'password', 'admin', 'isAdmin', 'isAssistant', 'assistantSpecialty',
+          'assistantForTeacherId', 'isTeacher', 'permissions',
+          'balance', 'credits', 'points', 'walletTransactions',
+          'linkedStudents', 'linkedStudentIds'
+        ])
+        && (!request.resource.data.keys().hasAny(['uid']) || request.resource.data.uid == request.auth.uid)
+        && request.resource.data.id == request.auth.uid
+        && isValidShortText(request.resource.data.name, 120)
         && request.resource.data.role == 'student'
         && request.resource.data.status == 'active'
-        && request.resource.data.schoolYear is string
+        && request.resource.data.schoolYear in [
+          'الصف الأول الثانوي',
+          'الصف الثاني الثانوي',
+          'الصف الثالث الثانوي'
+        ]
         && (!request.resource.data.keys().hasAny(['enrolledCourseIds'])
             || (request.resource.data.enrolledCourseIds is list
                 && request.resource.data.enrolledCourseIds.size() == 0))
         && (!request.resource.data.keys().hasAny(['walletBalance'])
-            || request.resource.data.walletBalance == 0);
+            || request.resource.data.walletBalance == 0)
+        && (!request.resource.data.keys().hasAny(['examResults'])
+            || (request.resource.data.examResults is map
+                && request.resource.data.examResults.size() == 0));
     }
 
+    // Strict WHITELIST for student self-updates (blocks role, isAssistant, walletBalance, enrolledCourseIds, examResults, etc.)
     function isValidPublicStudentSelfUpdate(userId) {
-      return isOwner(userId)
-        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'role', 'status', 'password', 'enrolledCourseIds',
-          'uid', 'id', 'email', 'walletBalance', 'admin', 'isAdmin'
-        ]);
+      return isValidId(userId)
+        && isOwner(userId)
+        && resource.data.role == 'student'
+        && request.resource.data.role == 'student'
+        && request.resource.data.status == resource.data.status
+        && (!resource.data.keys().hasAny(['uid']) || request.resource.data.uid == resource.data.uid)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'firstName', 'secondName', 'thirdName', 'lastName',
+          'phone', 'parentPhone', 'fatherPhone', 'motherPhone',
+          'governorate', 'schoolName', 'educationSystem', 'division',
+          'religion', 'gender', 'avatarUrl', 'photoURL', 'isOnline',
+          'current_session_token', 'activeSessionId',
+          'device_fingerprint', 'currentDeviceId', 'currentDeviceName',
+          'lastLoginAt', 'updatedAt'
+        ])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['name'])
+            || isValidShortText(request.resource.data.name, 120))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['phone'])
+            || isValidOptionalText(request.resource.data.phone, 25))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['parentPhone'])
+            || isValidOptionalText(request.resource.data.parentPhone, 25))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['current_session_token'])
+            || request.resource.data.current_session_token == null
+            || isValidOptionalText(request.resource.data.current_session_token, 200))
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['activeSessionId'])
+            || request.resource.data.activeSessionId == null
+            || isValidOptionalText(request.resource.data.activeSessionId, 200));
     }
 
-    function isValidTeacherStudentEnrollmentUpdate() {
-      return isTeacher()
-        && resource.data.role == 'student'
+    function isValidTeacherAssistantCreate(userId) {
+      return isValidId(userId)
+        && (isAdmin() || isEmailVerifiedTeacher())
+        && request.resource.data.role == 'assistant'
+        && request.resource.data.isAssistant == true
+        && isValidShortText(request.resource.data.name, 120)
+        && request.resource.data.keys().hasOnly([
+          'id', 'uid', 'name', 'gender', 'phone', 'accountNumber', 'parentPhone',
+          'schoolYear', 'role', 'isAssistant', 'assistantSpecialty',
+          'assistantForTeacherId', 'assistantForTeacherName',
+          'subject', 'specialty', 'status', 'registeredAt', 'updatedAt', 'createdAt', 'email'
+        ])
+        && !request.resource.data.keys().hasAny(['password', 'admin', 'isAdmin', 'walletBalance', 'enrolledCourseIds']);
+    }
+
+    function isValidTeacherAssistantUpdate(userId) {
+      return isValidId(userId)
+        && (isAdmin() || isEmailVerifiedTeacher())
+        && resource.data.role == 'assistant'
+        && request.resource.data.role == 'assistant'
+        && request.resource.data.isAssistant == true
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'enrolledCourseIds', 'status', 'updatedAt'
-        ]);
+          'name', 'gender', 'phone', 'accountNumber', 'parentPhone',
+          'schoolYear', 'isAssistant', 'assistantSpecialty',
+          'assistantForTeacherId', 'assistantForTeacherName',
+          'subject', 'specialty', 'status', 'updatedAt'
+        ])
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['password', 'admin', 'isAdmin', 'walletBalance', 'enrolledCourseIds']);
+    }
+
+    function isValidTeacherStudentUpdate(userId) {
+      return isValidId(userId)
+        && (isAdmin() || isEmailVerifiedTeacher() || isTeacher())
+        && resource.data.role == 'student'
+        && request.resource.data.role == 'student'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'enrolledCourseIds', 'status', 'activeSessionId', 'isOnline',
+          'currentDeviceId', 'currentDeviceName', 'deviceChangesHistory', 'updatedAt'
+        ])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['status'])
+            || request.resource.data.status in ['active', 'pending', 'rejected'])
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['enrolledCourseIds'])
+            || (request.resource.data.enrolledCourseIds is list
+                && request.resource.data.enrolledCourseIds.size() <= 200));
     }
 
     // ========================= ADMIN ALLOWLIST =========================
     match /admins/{uid} {
-      allow get: if isOwner(uid) || isAdmin();
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if isAdmin();
-      allow write: if false;   // يُدار من Admin SDK فقط
+      allow write: if false; // Managed via Admin SDK only
     }
 
     match /test/connection {
@@ -102,47 +229,51 @@ service cloud.firestore {
 
     // ========================= USERS =========================
     match /users/{userId} {
-      allow get: if isOwner(userId) || isAdmin() || isTeacher() || isParentOf(userId);
+      allow get: if isValidId(userId)
+        && (isOwner(userId) || isAdmin() || isTeacher() || isParentOf(userId));
       allow list: if isAdmin() || isTeacher();
 
-      allow create: if (isAdmin() && !request.resource.data.keys().hasAny(['password']))
-        || (isTeacher()
-            && request.resource.data.role == 'assistant'
-            && !request.resource.data.keys().hasAny(['password', 'admin', 'isAdmin']))
-        || (isOwner(userId)
-            && request.auth.token.email == 'almtflsft@gmail.com'
+      allow create: if (isValidId(userId) && isAdmin() && !request.resource.data.keys().hasAny(['password']))
+        || isValidTeacherAssistantCreate(userId)
+        || (isValidId(userId)
+            && isOwner(userId)
+            && isEmailVerifiedTeacher()
             && request.resource.data.role == 'teacher'
-            && !request.resource.data.keys().hasAny(['password', 'admin', 'isAdmin']))
+            && request.resource.data.status == 'active'
+            && !request.resource.data.keys().hasAny(['password', 'admin', 'isAdmin', 'walletBalance', 'enrolledCourseIds']))
         || isValidPublicStudentCreate(userId);
 
-      allow update: if isAdmin()
-        || (isTeacher()
-            && resource.data.role == 'assistant'
-            && request.resource.data.role == 'assistant'
-            && !request.resource.data.keys().hasAny(['password', 'admin', 'isAdmin']))
-        || (isOwner(userId)
-            && request.auth.token.email == 'almtflsft@gmail.com'
+      allow update: if (isValidId(userId) && isAdmin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['password']))
+        || isValidTeacherAssistantUpdate(userId)
+        || (isValidId(userId)
+            && isOwner(userId)
+            && isEmailVerifiedTeacher()
+            && resource.data.role == 'teacher'
             && request.resource.data.role == 'teacher'
-            && !request.resource.data.keys().hasAny(['password', 'admin', 'isAdmin']))
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+              'password', 'admin', 'isAdmin', 'uid', 'id', 'email', 'walletBalance'
+            ]))
         || isValidPublicStudentSelfUpdate(userId)
-        || isValidTeacherStudentEnrollmentUpdate();
+        || isValidTeacherStudentUpdate(userId);
 
-      allow delete: if isAdmin()
-        || (isTeacher() && resource.data.role == 'assistant');
+      allow delete: if isValidId(userId) && (
+        isAdmin()
+        || (isEmailVerifiedTeacher() && resource.data.role == 'assistant')
+      );
     }
 
-    // ========================= EXAMS / ANSWERS =========================
+    // ========================= EXAMS / QUESTION BANKS (ADMIN & TEACHER ONLY) =========================
     match /exams/{examId} {
-      allow read, write: if isAdmin() || isTeacher();
+      allow read, write: if isValidId(examId) && (isAdmin() || isTeacher());
     }
     match /question_banks/{bankId} {
-      allow read, write: if isAdmin() || isTeacher();
+      allow read, write: if isValidId(bankId) && (isAdmin() || isTeacher());
     }
     match /model_answers/{answerId} {
-      allow read, write: if isAdmin() || isTeacher();
+      allow read, write: if isValidId(answerId) && (isAdmin() || isTeacher());
     }
     match /exam_answers/{answerId} {
-      allow read, write: if isAdmin() || isTeacher();
+      allow read, write: if isValidId(answerId) && (isAdmin() || isTeacher());
     }
 
     // ========================= ADMIN / LOGS / CODES =========================
@@ -150,169 +281,311 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
     match /admin_logs/{logId} {
-      allow read, write: if isAdmin();
+      allow read, write: if isValidId(logId) && isAdmin();
     }
     match /coupons/{couponId} {
-      allow read, write: if isAdmin() || isTeacher();
+      allow read, write: if isValidId(couponId) && (isAdmin() || isEmailVerifiedTeacher());
     }
     match /access_codes/{codeId} {
-      // الأدمن والمعلمة المالكة فقط (منع الطلاب والمساعدين)
-      allow read, write: if isAdmin() || isTeacher();
+      allow read, write: if isValidId(codeId) && (isAdmin() || isEmailVerifiedTeacher());
     }
 
     // ========================= INVOICES / ORDERS =========================
     match /fawaterak_invoices/{invoiceId} {
-      allow get: if isAdmin()
-        || (isAuthenticated() && resource.data.studentId == request.auth.uid);
+      allow get: if isValidId(invoiceId)
+        && (isAdmin() || (isSignedIn() && resource.data.studentId == request.auth.uid));
       allow list: if isAdmin();
-      allow write: if isAdmin();
+      allow write: if isValidId(invoiceId) && isAdmin();
     }
 
     match /orders/{orderId} {
-      allow get: if isAdmin() || isTeacher()
-        || (isAuthenticated() && resource.data.studentId == request.auth.uid);
+      allow get: if isValidId(orderId) && (
+        isAdmin()
+        || isTeacher()
+        || (isSignedIn() && resource.data.studentId == request.auth.uid)
+      );
       allow list: if isAdmin() || isTeacher();
+
       allow create: if isValidId(orderId)
-        && isAuthenticated()
+        && !exists(/databases/$(database)/documents/orders/$(orderId))
+        && isSignedIn()
+        && request.resource.data.keys().hasAll([
+          'studentId', 'studentName', 'courseId', 'finalAmount', 'paymentMethod', 'status', 'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'orderId', 'studentId', 'studentName', 'studentPhone', 'senderPhone',
+          'targetWallet', 'transactionId', 'courseId', 'courseTitle',
+          'originalPrice', 'discountAmount', 'finalAmount', 'paymentMethod',
+          'receiptUrl', 'couponCode', 'status', 'createdAt', 'updatedAt'
+        ])
         && request.resource.data.studentId == request.auth.uid
         && request.resource.data.status == 'Pending'
         && request.resource.data.finalAmount is number
         && request.resource.data.finalAmount > 0
-        && request.resource.data.studentName is string
-        && request.resource.data.studentName.size() <= 120;
-      // اعتماد أو رفض الأوردر للأدمن والمعلمة المالكة فقط
-      allow update, delete: if isAdmin() || isTeacher();
+        && request.resource.data.finalAmount <= 100000
+        && (!request.resource.data.keys().hasAny(['discountAmount'])
+            || (request.resource.data.discountAmount is number && request.resource.data.discountAmount >= 0))
+        && isValidShortText(request.resource.data.studentName, 120)
+        && isValidId(request.resource.data.courseId)
+        && request.resource.data.paymentMethod in ['vodafone_cash', 'instapay', 'fawaterak', 'wallet', 'manual']
+        && (!exists(/databases/$(database)/documents/courses/$(request.resource.data.courseId))
+            || get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.isPublished == true);
+
+      // Approval/rejection and status updates strictly for Admin or Verified Owner Teacher
+      allow update, delete: if isValidId(orderId) && (isAdmin() || isEmailVerifiedTeacher());
     }
 
-    // ========================= SYNCED DATA =========================
-    // ملاحظة: التعليمات المدرسية ممنوعة من الكتابة على users/accessCodes/coupons
+    // ========================= SYNCED APP DATA =========================
+    // NOTE: Store paid lesson video/PDF URLs inside /courses/{courseId}/lessons/{lessonId}
+    // rather than inside public catalog documents.
     match /al_motafalsifa_data/{docId} {
-      // قراءة عامة للكتالوج والتنبيهات فقط
-      allow get: if docId in ['courses', 'settings', 'competitions', 'notifications', 'bundles']
+      allow get: if isValidId(docId) && (
+        docId in ['settings', 'competitions', 'notifications', 'bundles', 'courses_catalog']
+        || (docId == 'courses' && isSignedIn() && (isAdmin() || isTeacher()))
         || (
-             (docId in ['users', 'accessCodes', 'submissions', 'exams', 'coupons', 'support_chats']
-              || docId.matches('users_chunk_.*'))
-             && (isAdmin() || isTeacher())
-           );
-
-      allow list: if isAdmin() || isTeacher();
-
-      // الكتابة: الأدمن على الكل، المدرس على المحتوى التعليمي فقط
-      allow write: if (
-        isAdmin()
-        && (
-             docId in ['courses', 'settings', 'competitions', 'notifications', 'bundles',
-                       'users', 'accessCodes', 'submissions', 'exams', 'coupons', 'support_chats']
-             || docId.matches('users_chunk_.*')
+             (docId in [
+                'users', 'accessCodes', 'access_codes', 'wallet_codes',
+                'submissions', 'exams', 'coupons', 'support_chats', 'deleted_ids'
+              ] || docId.matches('^users_chunk_[0-9]+$'))
+             && (isAdmin() || isEmailVerifiedTeacher())
            )
-        && !request.resource.data.keys().hasAny(['password'])
-      ) || (
-        isTeacher()
-        && docId in ['courses', 'submissions', 'exams', 'support_chats', 'coupons', 'accessCodes', 'access_codes', 'wallet_codes']
-        && !request.resource.data.keys().hasAny(['password'])
       );
+
+      allow list: if isAdmin() || isEmailVerifiedTeacher();
+
+      allow write: if isValidId(docId)
+        && !request.resource.data.keys().hasAny(['password'])
+        && (
+          (
+            (isAdmin() || isEmailVerifiedTeacher())
+            && (
+              docId in [
+                'courses', 'courses_catalog', 'settings', 'competitions', 'notifications', 'bundles',
+                'users', 'accessCodes', 'access_codes', 'wallet_codes',
+                'submissions', 'exams', 'coupons', 'support_chats', 'deleted_ids'
+              ]
+              || docId.matches('^users_chunk_[0-9]+$')
+            )
+          )
+          ||
+          (
+            isTeacher()
+            && docId in ['courses', 'courses_catalog', 'submissions', 'exams', 'support_chats', 'competitions', 'notifications', 'bundles']
+          )
+        );
     }
 
     // ========================= PARENTS =========================
     match /parents/{parentUid} {
-      allow get: if isOwner(parentUid) || isAdmin();
+      allow get: if isValidId(parentUid) && (isOwner(parentUid) || isAdmin());
       allow list: if isAdmin();
-      allow write: if isAdmin();
+      allow write: if isValidId(parentUid) && isAdmin();
     }
 
-    // ========================= COURSES =========================
+    // ========================= COURSES & PROTECTED LESSONS/EXAMS =========================
     match /courses/{courseId} {
-      allow get, list: if resource.data.isPublished == true || isTeacher() || isAdmin();
-      allow create: if isTeacher() || isAdmin();
-      allow update, delete: if (isTeacher() && (resource.data.teacherId == request.auth.uid || request.auth.token.email == 'almtflsft@gmail.com'))
-        || isAdmin();
+      // Catalog metadata only for published courses (must NOT include answer keys)
+      allow get, list: if isValidId(courseId) && (
+        resource.data.isPublished == true || isTeacher() || isAdmin()
+      );
+
+      allow create: if isValidId(courseId)
+        && (isAdmin() || isTeacher())
+        && isValidShortText(request.resource.data.title, 200)
+        && request.resource.data.price is number
+        && request.resource.data.price >= 0
+        && request.resource.data.price <= 100000
+        && request.resource.data.isPublished is bool
+        && !request.resource.data.keys().hasAny(['answerKey', 'modelAnswers', 'correctAnswers', 'examAnswers']);
+
+      allow update: if isValidId(courseId)
+        && (isAdmin() || (isTeacher() && (resource.data.teacherId == request.auth.uid || isEmailVerifiedTeacher())))
+        && isValidShortText(request.resource.data.title, 200)
+        && request.resource.data.price is number
+        && request.resource.data.price >= 0
+        && request.resource.data.price <= 100000
+        && request.resource.data.isPublished is bool
+        && !request.resource.data.keys().hasAny(['answerKey', 'modelAnswers', 'correctAnswers', 'examAnswers']);
+
+      allow delete: if isValidId(courseId)
+        && (isAdmin() || (isTeacher() && (resource.data.teacherId == request.auth.uid || isEmailVerifiedTeacher())));
+
+      // Paid lessons subcollection: strictly gated by active enrollment (or explicit free preview)
+      match /lessons/{lessonId} {
+        allow get, list: if isValidId(courseId)
+          && isValidId(lessonId)
+          && (
+            isAdmin()
+            || isTeacher()
+            || isEnrolledInCourse(courseId)
+            || (resource.data.isFreePreview == true
+                && exists(/databases/$(database)/documents/courses/$(courseId))
+                && get(/databases/$(database)/documents/courses/$(courseId)).data.isPublished == true)
+          );
+
+        allow create, update, delete: if isValidId(courseId)
+          && isValidId(lessonId)
+          && (isAdmin() || (isTeacher() && (
+            get(/databases/$(database)/documents/courses/$(courseId)).data.teacherId == request.auth.uid
+            || isEmailVerifiedTeacher()
+          )));
+      }
+
+      // Course exams subcollection: strictly gated by active enrollment
+      match /exams/{examId} {
+        allow get, list: if isValidId(courseId)
+          && isValidId(examId)
+          && (isAdmin() || isTeacher() || isEnrolledInCourse(courseId));
+
+        allow create, update, delete: if isValidId(courseId)
+          && isValidId(examId)
+          && (isAdmin() || (isTeacher() && (
+            get(/databases/$(database)/documents/courses/$(courseId)).data.teacherId == request.auth.uid
+            || isEmailVerifiedTeacher()
+          )));
+      }
     }
 
     // ========================= ENROLLMENTS =========================
     match /enrollments/{enrollmentId} {
-      allow get: if isAuthenticated() && (
+      allow get: if isValidId(enrollmentId) && isSignedIn() && (
         resource.data.studentId == request.auth.uid
         || isParentOf(resource.data.studentId)
         || isTeacher()
         || isAdmin()
       );
       allow list: if isAdmin() || isTeacher();
-      allow create: if isAdmin() || isTeacher() || (
-        isAuthenticated()
-        && request.resource.data.studentId == request.auth.uid
-        && exists(/databases/$(database)/documents/courses/$(request.resource.data.courseId))
-        && get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.price == 0
-        && get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.isPublished == true
-      );
-      allow update, delete: if isAdmin() || isTeacher();
+
+      allow create: if isValidId(enrollmentId)
+        && !exists(/databases/$(database)/documents/enrollments/$(enrollmentId))
+        && (
+          isAdmin()
+          || isEmailVerifiedTeacher()
+          || (
+            isSignedIn()
+            && enrollmentId == request.auth.uid + '_' + request.resource.data.courseId
+            && request.resource.data.keys().hasAll(['studentId', 'courseId', 'status', 'createdAt'])
+            && request.resource.data.keys().hasOnly([
+              'id', 'studentId', 'courseId', 'status', 'enrolledAt', 'createdAt', 'updatedAt'
+            ])
+            && request.resource.data.studentId == request.auth.uid
+            && request.resource.data.status == 'active'
+            && isPublishedFreeCourse(request.resource.data.courseId)
+          )
+        );
+
+      allow update, delete: if isValidId(enrollmentId) && (isAdmin() || isEmailVerifiedTeacher());
     }
 
     // ========================= SUBMISSIONS / RESULTS =========================
     match /submissions/{submissionId} {
-      allow get: if isAuthenticated() && (
+      allow get: if isValidId(submissionId) && isSignedIn() && (
         resource.data.studentId == request.auth.uid
         || isParentOf(resource.data.studentId)
         || isTeacher()
         || isAdmin()
       );
       allow list: if isAdmin() || isTeacher();
-      allow create: if isAuthenticated()
+
+      allow create: if isValidId(submissionId)
+        && isSignedIn()
+        && !exists(/databases/$(database)/documents/submissions/$(submissionId))
         && request.resource.data.studentId == request.auth.uid
-        && !exists(/databases/$(database)/documents/submissions/$(submissionId));
-      allow update: if isTeacher() || isAdmin();
-      allow delete: if isAdmin();
+        && request.resource.data.keys().hasAll(['studentId', 'examId'])
+        && !request.resource.data.keys().hasAny([
+          'gradedBy', 'teacherNotes', 'manualOverrideScore', 'adminVerified'
+        ])
+        && (!request.resource.data.keys().hasAny(['status'])
+            || request.resource.data.status in ['submitted', 'under_review'])
+        && (!request.resource.data.keys().hasAny(['courseId'])
+            || isEnrolledInCourse(request.resource.data.courseId)
+            || isPublishedFreeCourse(request.resource.data.courseId)
+            || isAdmin()
+            || isTeacher());
+
+      allow update: if isValidId(submissionId) && (isTeacher() || isAdmin());
+      allow delete: if isValidId(submissionId) && isAdmin();
     }
 
     match /exam_results/{resultId} {
-      allow get: if isAuthenticated() && (
+      allow get: if isValidId(resultId) && isSignedIn() && (
         resource.data.studentId == request.auth.uid
         || isParentOf(resource.data.studentId)
         || isTeacher()
         || isAdmin()
       );
       allow list: if isAdmin() || isTeacher();
-      allow create: if isAuthenticated()
-        && request.resource.data.studentId == request.auth.uid
-        && !exists(/databases/$(database)/documents/exam_results/$(resultId));
-      allow update: if isTeacher() || isAdmin();
-      allow delete: if isAdmin();
+      // Server/Admin/Teacher graded results only — students cannot forge exam_results directly
+      allow create, update: if isValidId(resultId) && (isTeacher() || isAdmin());
+      allow delete: if isValidId(resultId) && isAdmin();
     }
 
     // ========================= PAYMENTS =========================
     match /payments/{paymentId} {
-      allow get: if isAuthenticated()
+      allow get: if isValidId(paymentId) && isSignedIn()
         && (resource.data.userId == request.auth.uid || isAdmin());
       allow list: if isAdmin();
-      allow write: if isAdmin();
+      allow write: if isValidId(paymentId) && isAdmin();
     }
 
     // ========================= FORUM / NOTIF / COMPETITIONS =========================
     match /forum_posts/{postId} {
-      allow read: if isAuthenticated();
-      allow create: if isAuthenticated()
-        && request.resource.data.authorId == request.auth.uid;
-      allow update, delete: if isAuthenticated()
+      allow read: if isSignedIn();
+
+      allow create: if isValidId(postId)
+        && !exists(/databases/$(database)/documents/forum_posts/$(postId))
+        && isSignedIn()
+        && request.resource.data.authorId == request.auth.uid
+        && isValidShortText(request.resource.data.content, 5000)
+        && (
+          isAdmin()
+          || isTeacher()
+          || (
+            (!request.resource.data.keys().hasAny(['isAdminVerified']) || request.resource.data.isAdminVerified == false)
+            && (!request.resource.data.keys().hasAny(['isPinned']) || request.resource.data.isPinned == false)
+            && (!request.resource.data.keys().hasAny(['authorRole']) || request.resource.data.authorRole == 'student')
+            && (!request.resource.data.keys().hasAny(['likesCount']) || request.resource.data.likesCount == 0)
+          )
+        );
+
+      allow update: if isValidId(postId) && isSignedIn() && (
+        isAdmin()
+        || isTeacher()
+        || (
+          resource.data.authorId == request.auth.uid
+          && request.resource.data.authorId == resource.data.authorId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'content', 'updatedAt'])
+          && isValidShortText(request.resource.data.content, 5000)
+        )
+      );
+
+      allow delete: if isValidId(postId) && isSignedIn()
         && (resource.data.authorId == request.auth.uid || isAdmin() || isTeacher());
     }
 
     match /notifications/{notificationId} {
-      allow read: if isAuthenticated() && (
+      allow get: if isValidId(notificationId) && isSignedIn() && (
         resource.data.targetUserId == request.auth.uid
         || resource.data.targetUserId == 'all'
         || isTeacher()
         || isAdmin()
       );
-      allow write: if isAdmin() || isTeacher();
+      allow list: if isSignedIn() && (
+        resource.data.targetUserId == request.auth.uid
+        || resource.data.targetUserId == 'all'
+        || isTeacher()
+        || isAdmin()
+      );
+      allow write: if isValidId(notificationId) && (isAdmin() || isTeacher());
     }
 
     match /competitions/{compId} {
-      allow read: if true;
-      allow write: if isAdmin() || isTeacher();
-    }
-
-    // ========================= DEFAULT DENY =========================
-    match /{document=**} {
-      allow read, write: if false;
+      allow get, list: if isValidId(compId) && (
+        resource.data.isPublished == true || isSignedIn() || isTeacher() || isAdmin()
+      );
+      allow write: if isValidId(compId)
+        && (isAdmin() || isTeacher())
+        && !request.resource.data.keys().hasAny(['answerKey', 'correctAnswers', 'modelAnswers']);
     }
   }
 }

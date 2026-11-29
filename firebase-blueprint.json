@@ -1,82 +1,215 @@
 {
   "projectId": "alesraa-academy",
   "appName": "منصة المتفلسفة التعليمية",
-  "targetGrade": "الصف الأول الثانوي",
-  "targetSubject": "الفلسفة",
+  "targetGrade": "المرحلة الثانوية",
+  "targetSubject": "الفلسفة والمنطق",
   "entities": {
     "User": {
       "title": "User Profile",
-      "description": "Authenticated student, teacher, parent, or admin profile without plaintext passwords.",
+      "description": "Authenticated student, teacher, assistant, parent, or admin profile without plaintext passwords.",
       "type": "object",
       "properties": {
-        "uid": { "type": "string" },
-        "id": { "type": "string" },
-        "name": { "type": "string" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
         "email": { "type": "string", "format": "email" },
-        "phone": { "type": "string" },
-        "parentPhone": { "type": "string" },
+        "phone": { "type": "string", "maxLength": 25 },
+        "parentPhone": { "type": "string", "maxLength": 25 },
         "role": { "type": "string", "enum": ["student", "teacher", "assistant", "parent", "admin"] },
+        "isAssistant": { "type": "boolean" },
+        "assistantSpecialty": { "type": "string", "maxLength": 64 },
         "status": { "type": "string", "enum": ["active", "pending", "rejected"] },
-        "schoolYear": { "type": "string", "enum": ["الصف الأول الثانوي"] },
+        "schoolYear": { "type": "string", "enum": ["الصف الأول الثانوي", "الصف الثاني الثانوي", "الصف الثالث الثانوي"] },
         "enrolledCourseIds": { "type": "array", "items": { "type": "string" } },
-        "activeSessionId": { "type": "string" },
+        "activeSessionId": { "type": "string", "maxLength": 200 },
+        "current_session_token": { "type": "string", "maxLength": 200 },
         "walletBalance": { "type": "number" }
       },
-      "required": ["id", "name", "role", "status", "schoolYear"]
+      "required": ["uid", "id", "name", "role", "status", "schoolYear"]
     },
     "Course": {
-      "title": "Philosophy Course",
-      "description": "1st Secondary Philosophy course with lessons, videos, PDFs, and sequential exams.",
+      "title": "Philosophy Course Catalog",
+      "description": "Published course catalog metadata without paid lesson links or exam answers.",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "title": { "type": "string" },
-        "schoolYear": { "type": "string", "enum": ["الصف الأول الثانوي"] },
-        "subject": { "type": "string", "enum": ["الفلسفة"] },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "schoolYear": { "type": "string", "enum": ["الصف الأول الثانوي", "الصف الثاني الثانوي", "الصف الثالث الثانوي"] },
+        "subject": { "type": "string", "maxLength": 64 },
         "price": { "type": "number" },
-        "teacherId": { "type": "string" },
+        "teacherId": { "type": "string", "maxLength": 128 },
         "isPublished": { "type": "boolean" }
       },
-      "required": ["id", "title", "schoolYear", "subject", "price", "isPublished"]
+      "required": ["id", "title", "price", "isPublished"]
+    },
+    "CourseLesson": {
+      "title": "Protected Course Lesson",
+      "description": "Paid lesson video/PDF content readable only by enrolled students, owner teacher, or admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "videoUrl": { "type": "string" },
+        "pdfUrl": { "type": "string" },
+        "isFreePreview": { "type": "boolean" }
+      },
+      "required": ["id", "title"]
+    },
+    "CourseExam": {
+      "title": "Protected Course Exam",
+      "description": "Course exam accessible only by enrolled students, teacher, or admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["id", "title"]
     },
     "Order": {
       "title": "Enrollment Payment Order",
-      "description": "Student-initiated pending order verified by Admin/Teacher before course access is granted.",
+      "description": "Student-initiated pending order verified by Admin or verified Owner Teacher before course access is granted.",
       "type": "object",
       "properties": {
-        "id": { "type": "string" },
-        "studentId": { "type": "string" },
-        "courseId": { "type": "string" },
-        "amount": { "type": "number" },
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "maxLength": 128 },
+        "studentName": { "type": "string", "maxLength": 120 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "finalAmount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["vodafone_cash", "instapay", "fawaterak", "wallet", "manual"] },
         "status": { "type": "string", "enum": ["Pending", "Approved", "Rejected"] }
       },
-      "required": ["id", "studentId", "courseId", "status"]
+      "required": ["studentId", "studentName", "courseId", "finalAmount", "paymentMethod", "status"]
+    },
+    "Enrollment": {
+      "title": "Course Enrollment",
+      "description": "Verified student enrollment keyed as {studentId}_{courseId}.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "maxLength": 128 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "revoked"] }
+      },
+      "required": ["studentId", "courseId", "status"]
+    },
+    "Submission": {
+      "title": "Exam Submission",
+      "description": "Student exam submission; grading fields restricted to teacher/admin.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string", "maxLength": 128 },
+        "examId": { "type": "string", "maxLength": 128 },
+        "courseId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["submitted", "under_review", "graded"] }
+      },
+      "required": ["studentId", "examId"]
+    },
+    "ForumPost": {
+      "title": "Community Forum Post",
+      "description": "Student/Teacher forum discussion post preventing student admin-verification spoofing.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string", "maxLength": 128 },
+        "authorRole": { "type": "string", "enum": ["student", "teacher", "assistant", "admin"] },
+        "content": { "type": "string", "maxLength": 5000 },
+        "isAdminVerified": { "type": "boolean" },
+        "isPinned": { "type": "boolean" },
+        "likesCount": { "type": "number" }
+      },
+      "required": ["authorId", "content"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/User" },
-      "description": "Private user profiles. Readable only by owner, parent of student, teacher, or admin. No public list."
+      "description": "Private user profiles. Readable only by owner, linked parent, teacher, or admin. Strict whitelist on student self-update."
     },
     "/admins/{uid}": {
       "schema": { "type": "object" },
       "description": "Server-managed admin allowlist."
     },
+    "/parents/{parentUid}": {
+      "schema": { "type": "object" },
+      "description": "Verified parent-to-student linking allowlist."
+    },
     "/al_motafalsifa_data/{docId}": {
       "schema": { "type": "object" },
-      "description": "Split public catalog docs (courses, settings, competitions, notifications, bundles) and privileged admin/teacher docs (users, users_chunk_*, accessCodes, submissions, exams)."
+      "description": "Public catalog/settings docs (settings, competitions, notifications, bundles, courses_catalog) and privileged teacher/admin docs (courses, users, users_chunk_*, accessCodes, wallet_codes, submissions, exams, coupons, support_chats)."
     },
     "/courses/{courseId}": {
       "schema": { "$ref": "#/entities/Course" },
-      "description": "Published Philosophy courses."
+      "description": "Published course catalog metadata without answer keys."
+    },
+    "/courses/{courseId}/lessons/{lessonId}": {
+      "schema": { "$ref": "#/entities/CourseLesson" },
+      "description": "Protected lesson videos and PDFs gated by active course enrollment."
+    },
+    "/courses/{courseId}/exams/{examId}": {
+      "schema": { "$ref": "#/entities/CourseExam" },
+      "description": "Protected course exams gated by active course enrollment."
     },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
-      "description": "Pending student transfer orders."
+      "description": "Pending student transfer orders with strict schema and amount bounds."
     },
     "/enrollments/{enrollmentId}": {
-      "schema": { "type": "object" },
+      "schema": { "$ref": "#/entities/Enrollment" },
       "description": "Verified student course enrollments."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Student exam submissions."
+    },
+    "/exam_results/{resultId}": {
+      "schema": { "type": "object" },
+      "description": "Teacher/Admin/Server graded exam results."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "type": "object" },
+      "description": "Server-verified payment records."
+    },
+    "/fawaterak_invoices/{invoiceId}": {
+      "schema": { "type": "object" },
+      "description": "Legacy invoice records."
+    },
+    "/forum_posts/{postId}": {
+      "schema": { "$ref": "#/entities/ForumPost" },
+      "description": "Community forum posts."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "type": "object" },
+      "description": "Targeted or broadcast user notifications."
+    },
+    "/competitions/{compId}": {
+      "schema": { "type": "object" },
+      "description": "Published competitions without answer keys."
+    },
+    "/exams/{examId}": {
+      "schema": { "type": "object" },
+      "description": "Admin/Teacher exam definitions."
+    },
+    "/question_banks/{bankId}": {
+      "schema": { "type": "object" },
+      "description": "Admin/Teacher question banks."
+    },
+    "/model_answers/{answerId}": {
+      "schema": { "type": "object" },
+      "description": "Admin/Teacher model answers."
+    },
+    "/exam_answers/{answerId}": {
+      "schema": { "type": "object" },
+      "description": "Admin/Teacher exam answer keys."
+    },
+    "/coupons/{couponId}": {
+      "schema": { "type": "object" },
+      "description": "Admin and verified Owner Teacher discount coupons."
+    },
+    "/access_codes/{codeId}": {
+      "schema": { "type": "object" },
+      "description": "Admin and verified Owner Teacher access codes."
+    },
+    "/admin_logs/{logId}": {
+      "schema": { "type": "object" },
+      "description": "Admin audit logs."
     }
   }
 }
