@@ -55,6 +55,9 @@ import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
 import { createGatewayVideoPayload } from '../utils/mediaUtils';
 import { getClientAuthHeaders } from '../utils/authToken';
+import { matchesUrlId } from '../utils/urlRouter';
+import { isSupabaseConfigured } from '../lib/supabase';
+import { enrollWithWalletViaSupabase, redeemCourseAccessCodeViaSupabase } from '../lib/supabaseSync';
 import { getVideoProgress, clearVideoProgress, formatSecondsToTime } from '../utils/videoProgress';
 import {
   getSavedAccessCodes,
@@ -101,6 +104,13 @@ interface CourseDetailViewProps {
     }
   ) => void;
   onUpdateUser?: (updated: User) => void;
+  initialLessonId?: string;
+  initialVideoId?: string;
+  initialFileId?: string;
+  initialExamId?: string;
+  onMediaRouteChange?: (
+    media: { lessonId?: string; videoId?: string; fileId?: string; examId?: string } | null
+  ) => void;
 }
 
 export type TopMediaState =
@@ -132,6 +142,11 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
   onOpenAuth,
   onUpdateUserResults,
   onUpdateUser,
+  initialLessonId,
+  initialVideoId,
+  initialFileId,
+  initialExamId,
+  onMediaRouteChange,
 }) => {
   const [activeExam, setActiveExam] = useState<CourseExam | null>(null);
   const [isExamReviewOnly, setIsExamReviewOnly] = useState<boolean>(false);
@@ -443,15 +458,24 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
           accountBalance: effectiveStudentBalance,
           couponCode: appliedCoupon?.code,
         }),
-      });
-      const data = await res.json();
+      }).catch(() => null);
 
-      if (!res.ok || !data.success) {
-        if (typeof data.currentBalance === 'number') {
+      const contentType = res?.headers.get('content-type') || '';
+      let data: any = res && contentType.includes('application/json') ? await res.json().catch(() => ({})) : null;
+
+      if ((!res || !contentType.includes('application/json')) && isSupabaseConfigured()) {
+        const sbRes = await enrollWithWalletViaSupabase(course.id);
+        if (sbRes) {
+          data = sbRes;
+        }
+      }
+
+      if (!data || !data.success) {
+        if (typeof data?.currentBalance === 'number') {
           setServerWalletBalance(data.currentBalance);
         }
         setRechargeFeedback({
-          text: data.error || 'تعذر إتمام الخصم من رصيد الحساب، يرجى التأكد من رصيدك والمحاولة مرة أخرى.',
+          text: data?.error || 'تعذر إتمام الخصم من رصيد الحساب، يرجى التأكد من رصيدك والمحاولة مرة أخرى.',
           type: 'error',
         });
         return;
@@ -764,6 +788,7 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
       lessonTitle: lesson.title,
       lessonId: lesson.id,
     });
+    onMediaRouteChange?.({ lessonId: lesson.id, videoId: vid.id });
     // Smoothly scroll to the top media area
     setTimeout(() => {
       topMediaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -784,6 +809,7 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
       });
       // Optionally open the lesson to highlight its position in the list
       setSelectedLessonId(due.lesson.id);
+      onMediaRouteChange?.({ lessonId: due.lesson.id, videoId: due.video.id });
       setTimeout(() => {
         topMediaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }, 50);
@@ -798,6 +824,9 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
       lessonTitle,
       lessonId,
     });
+    if (lessonId) {
+      onMediaRouteChange?.({ lessonId, fileId: pdf.id });
+    }
     setTimeout(() => {
       topMediaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 50);
@@ -817,9 +846,17 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
       videoTitle,
       lessonId,
     });
+    if (lessonId) {
+      onMediaRouteChange?.({ lessonId, examId: exam.id });
+    }
     setTimeout(() => {
       topMediaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 50);
+  };
+
+  const handleCloseTopMedia = () => {
+    setActiveTopMedia(null);
+    onMediaRouteChange?.(null);
   };
 
   // Confirm start exam handler (opens the exam take view)
@@ -841,6 +878,137 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
 
   // Effective currentUser for permission checking (taking admin preview into account)
   const effectiveUserForLocks = adminBypassLocks ? ({ ...currentUser, role: 'admin' } as User) : currentUser;
+
+  // Protected Deep-Link Resolver: NEVER expose video/file/exam unless logged in, enrolled, AND sequentially unlocked
+  const prevMediaRouteKeyRef = useRef<string>('');
+  useEffect(() => {
+    const routeKey = `${course.id}::${initialLessonId || ''}::${initialVideoId || ''}::${initialFileId || ''}::${initialExamId || ''}`;
+    const hasRequestedMedia = Boolean(initialVideoId || initialFileId || initialExamId);
+
+    if (!currentUser || !isEnrolled) {
+      if (activeTopMedia) {
+        setActiveTopMedia(null);
+      }
+      prevMediaRouteKeyRef.current = routeKey;
+      return;
+    }
+
+    if (!hasRequestedMedia) {
+      if (prevMediaRouteKeyRef.current && prevMediaRouteKeyRef.current !== routeKey && activeTopMedia) {
+        setActiveTopMedia(null);
+      }
+      if (initialLessonId && course.lessons) {
+        const lIdx = course.lessons.findIndex((l) => matchesUrlId(l.id, initialLessonId));
+        if (lIdx >= 0 && isCourseLessonUnlocked(course, lIdx, effectiveUserForLocks)) {
+          setSelectedLessonId(course.lessons[lIdx].id);
+        }
+      }
+      prevMediaRouteKeyRef.current = routeKey;
+      return;
+    }
+
+    const lessonsList = course.lessons || [];
+    let targetLessonIdx = initialLessonId
+      ? lessonsList.findIndex((l) => matchesUrlId(l.id, initialLessonId))
+      : -1;
+
+    if (targetLessonIdx < 0) {
+      if (initialVideoId) {
+        targetLessonIdx = lessonsList.findIndex((l) =>
+          (l.videos || []).some((v) => matchesUrlId(v.id, initialVideoId))
+        );
+      } else if (initialFileId) {
+        targetLessonIdx = lessonsList.findIndex((l) =>
+          (l.pdfs || []).some((p) => matchesUrlId(p.id, initialFileId))
+        );
+      } else if (initialExamId) {
+        targetLessonIdx = lessonsList.findIndex(
+          (l) =>
+            (l.exams || []).some((ex) => matchesUrlId(ex.id, initialExamId)) ||
+            (l.videos || []).some((v) => v.quiz && matchesUrlId(v.quiz.id, initialExamId))
+        );
+      }
+    }
+
+    if (targetLessonIdx < 0) {
+      prevMediaRouteKeyRef.current = routeKey;
+      return;
+    }
+
+    const targetLesson = lessonsList[targetLessonIdx];
+    const lessonUnlocked = isCourseLessonUnlocked(course, targetLessonIdx, effectiveUserForLocks);
+    if (!lessonUnlocked) {
+      setActiveTopMedia(null);
+      setLockNotice(
+        `الدرس (${targetLessonIdx + 1}: ${targetLesson.title}) مقفل حالياً 🔒. يجب عليك إتمام الدرس السابق أولاً للوصول إلى هذا الرابط.`
+      );
+      prevMediaRouteKeyRef.current = routeKey;
+      return;
+    }
+
+    setSelectedLessonId(targetLesson.id);
+
+    if (initialVideoId) {
+      const vidIdx = (targetLesson.videos || []).findIndex((v) => matchesUrlId(v.id, initialVideoId));
+      if (vidIdx >= 0) {
+        const vid = targetLesson.videos[vidIdx];
+        const vidUnlocked = isLessonVideoUnlocked(course, targetLesson, vidIdx, effectiveUserForLocks);
+        if (!vidUnlocked) {
+          setActiveTopMedia(null);
+          setLockNotice(
+            `الفيديو (${vidIdx + 1}: ${vid.title}) مقفل حالياً 🔒. يجب إكمال الفيديو السابق والكويز الخاص به قبل فتح هذا الرابط.`
+          );
+        } else {
+          const gatewayVideo = createGatewayVideoPayload(vid, currentUser.id);
+          setSelectedVideo(gatewayVideo);
+          setActiveTopMedia({
+            type: 'video',
+            video: gatewayVideo,
+            lessonTitle: targetLesson.title,
+            lessonId: targetLesson.id,
+          });
+        }
+      }
+    } else if (initialFileId) {
+      const pdf = (targetLesson.pdfs || []).find((p) => matchesUrlId(p.id, initialFileId));
+      if (pdf) {
+        setActiveTopMedia({
+          type: 'pdf',
+          pdf,
+          lessonTitle: targetLesson.title,
+          lessonId: targetLesson.id,
+        });
+      }
+    } else if (initialExamId) {
+      const directExam = (targetLesson.exams || []).find((ex) => matchesUrlId(ex.id, initialExamId));
+      let quizExam: CourseExam | undefined = directExam;
+      let quizVideoTitle: string | undefined;
+      if (!quizExam) {
+        (targetLesson.videos || []).forEach((v, idx) => {
+          const q = getVideoQuiz(targetLesson, v, idx);
+          if (q && matchesUrlId(q.id, initialExamId)) {
+            if (isLessonVideoQuizUnlocked(course, targetLesson, idx, effectiveUserForLocks)) {
+              quizExam = q;
+              quizVideoTitle = v.title;
+            } else {
+              setLockNotice(`كويز الفيديو (${q.title}) مقفل 🔒. يرجى مشاهدة الفيديو أولاً.`);
+            }
+          }
+        });
+      }
+      if (quizExam) {
+        setActiveTopMedia({
+          type: 'exam_confirm',
+          exam: quizExam,
+          lessonTitle: targetLesson.title,
+          videoTitle: quizVideoTitle,
+          lessonId: targetLesson.id,
+        });
+      }
+    }
+
+    prevMediaRouteKeyRef.current = routeKey;
+  }, [course.id, isEnrolled, currentUser?.id, initialLessonId, initialVideoId, initialFileId, initialExamId, adminBypassLocks]);
 
   // Check if an individual exam inside course is unlocked
   const isExamUnlocked = (exam: CourseExam, index: number) => {
@@ -895,11 +1063,20 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
           purchaseCardCode: trimmed,
           clientKnownCodes: localKnownCodes,
         }),
-      });
-      const data = await res.json();
+      }).catch(() => null);
 
-      if (!res.ok || !data.success) {
-        setCodeError(data.error || 'عذراً، كود كارت شراء الكورس غير صحيح أو تم استخدامه مسبقاً.');
+      const contentType = res?.headers.get('content-type') || '';
+      let data: any = res && contentType.includes('application/json') ? await res.json().catch(() => ({})) : null;
+
+      if ((!res || !contentType.includes('application/json')) && isSupabaseConfigured()) {
+        const sbRes = await redeemCourseAccessCodeViaSupabase(trimmed, course.id);
+        if (sbRes) {
+          data = sbRes;
+        }
+      }
+
+      if (!data || !data.success) {
+        setCodeError(data?.error || 'عذراً، كود كارت شراء الكورس غير صحيح أو تم استخدامه مسبقاً.');
         return;
       }
 
@@ -1255,6 +1432,28 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
       {/* Course Subscription / Lock State */}
       {!isEnrolled ? (
         <div className="bg-gradient-to-br from-indigo-900/5 via-white to-amber-500/10 border-2 border-indigo-200/80 rounded-[36px] p-6 sm:p-10 shadow-xl space-y-8 animate-fadeIn">
+          {(initialVideoId || initialFileId || initialExamId) && (
+            <div className="max-w-2xl mx-auto p-4 sm:p-5 rounded-2xl bg-amber-50 border-2 border-amber-300 text-amber-950 flex items-start gap-3 shadow-sm">
+              <div className="w-10 h-10 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div className="space-y-1 text-right">
+                <h4 className="font-black text-sm">
+                  {initialFileId
+                    ? 'ملف المذكرة محمي للمشتركين فقط 🔒'
+                    : initialExamId
+                    ? 'الامتحان محمي للمشتركين فقط 🔒'
+                    : 'صفحة عرض الفيديو محمية للمشتركين فقط 🔒'}
+                </h4>
+                <p className="text-xs font-bold text-amber-900/90 leading-relaxed">
+                  {!currentUser
+                    ? 'يرجى تسجيل الدخول أو إنشاء حساب طالب أولاً ثم الاشتراك في هذا الكورس لفتح الفيديو والملفات فوراً.'
+                    : 'هذا الرابط مخصص للطلاب المشتركين في الكورس فقط. يرجى إتمام الاشتراك بالأسفل ليتم فتح المحتوى لك مباشرة.'}
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Lock Header */}
           <div className="text-center space-y-3 max-w-xl mx-auto">
             <div className="w-16 h-16 rounded-3xl bg-indigo-600 text-white flex items-center justify-center mx-auto shadow-lg shadow-indigo-300">
@@ -2021,13 +2220,32 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
           <div ref={topMediaRef} className="scroll-mt-6">
             {activeTopMedia?.type === 'video' ? (
               /* 1. TOP VIDEO PLAYER VIEW (Pure, focused, distraction-free, perfectly fits mobile portrait) */
-              <div className="w-full max-w-full rounded-xl sm:rounded-2xl overflow-hidden border border-slate-800 shadow-2xl bg-black animate-fadeIn">
-                <SecureVideoPlayer
-                  key={activeTopMedia.video.id || activeTopMedia.video.url || 'top-video'}
-                  video={activeTopMedia.video}
-                  currentUser={currentUser}
-                  onEnded={() => handleMarkVideoCompleted(activeTopMedia.video.id)}
-                />
+              <div className="space-y-3 animate-fadeIn">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                  <div className="flex items-center gap-2 text-xs font-black text-slate-700 dark:text-slate-200">
+                    <Video className="w-4 h-4 text-blue-600" />
+                    <span>{activeTopMedia.video.title}</span>
+                    {activeTopMedia.lessonTitle && (
+                      <span className="text-slate-400 font-bold">• {activeTopMedia.lessonTitle}</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCloseTopMedia}
+                    className="px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-rose-50 hover:text-rose-600 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>إغلاق الفيديو والعودة للكورس</span>
+                  </button>
+                </div>
+                <div className="w-full max-w-full rounded-xl sm:rounded-2xl overflow-hidden border border-slate-800 shadow-2xl bg-black">
+                  <SecureVideoPlayer
+                    key={activeTopMedia.video.id || activeTopMedia.video.url || 'top-video'}
+                    video={activeTopMedia.video}
+                    currentUser={currentUser}
+                    onEnded={() => handleMarkVideoCompleted(activeTopMedia.video.id)}
+                  />
+                </div>
               </div>
             ) : activeTopMedia?.type === 'pdf' ? (
               /* 2. TOP PDF VIEWER VIEW */
@@ -2075,7 +2293,7 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
                     </a>
 
                     <button
-                      onClick={() => setActiveTopMedia(null)}
+                      onClick={handleCloseTopMedia}
                       className="px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 text-slate-600 text-xs font-bold transition-all flex items-center gap-1 cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -2121,7 +2339,7 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
                   </div>
 
                   <button
-                    onClick={() => setActiveTopMedia(null)}
+                    onClick={handleCloseTopMedia}
                     className="self-start sm:self-center px-4 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-black transition-all flex items-center gap-1 cursor-pointer"
                   >
                     <X className="w-4 h-4" />
@@ -2245,7 +2463,7 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
                           )}
 
                           <button
-                            onClick={() => setActiveTopMedia(null)}
+                            onClick={handleCloseTopMedia}
                             className="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold text-xs sm:text-sm transition-all cursor-pointer"
                           >
                             ✕ إلغاء والعودة للفهرس

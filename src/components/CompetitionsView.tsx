@@ -118,10 +118,10 @@ export const CompetitionsView: React.FC<CompetitionsViewProps> = ({
                 <div
                   key={comp.id}
                   onClick={() => setSelectedComp(comp)}
-                  className={`bg-white border rounded-[30px] p-6 sm:p-7 shadow-xs hover:shadow-md transition-all cursor-pointer space-y-4 ${
+                  className={`border rounded-2xl p-6 sm:p-7 shadow-xs hover:shadow-md transition-all cursor-pointer space-y-4 bg-white dark:bg-[#16161A] ${
                     selectedComp?.id === comp.id
-                      ? 'border-amber-400 ring-2 ring-amber-400/20'
-                      : 'border-slate-200'
+                      ? 'border-[#E31B23] ring-2 ring-[#E31B23]/20'
+                      : 'border-neutral-200 dark:border-neutral-800'
                   }`}
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

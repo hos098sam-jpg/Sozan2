@@ -197,7 +197,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   aria-haspopup="menu"
                   className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#E31B23] px-4 text-sm font-bold text-white transition-colors hover:bg-[#B5121B]"
                 >
-                  <span>حسابي ({(currentUser.name || 'المستخدم').split(' ')[0]})</span>
+                  <span>{isTeacher ? (currentUser.name || 'أ/ سوزان كريم فهمي') : `حسابي (${(currentUser.name || 'المستخدم').split(' ')[0]})`}</span>
                   <ChevronDown className="h-4 w-4 opacity-90" />
                 </button>
 
@@ -211,7 +211,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                         {currentUser.phone || currentUser.email}
                       </p>
                       <span className="mt-1.5 inline-block rounded-md bg-[#1769D2]/10 px-2 py-0.5 text-[10px] font-bold text-[#1769D2]">
-                        {isParent ? 'بوابة أولياء الأمور' : currentUser.schoolYear || 'الصف الأول الثانوي'}
+                        {isParent ? 'بوابة أولياء الأمور' : isTeacher ? (currentUser.subject || 'معلمة الفلسفة والمنطق') : isAdmin ? 'إدارة المنصة' : currentUser.schoolYear || 'الصف الأول الثانوي'}
                       </span>
                     </div>
 
@@ -226,23 +226,27 @@ export const Navbar: React.FC<NavbarProps> = ({
                       </button>
                     )}
 
-                    <button
-                      type="button"
-                      onClick={() => navigateAndClose('my_account')}
-                      className="flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-right text-xs font-bold text-[#151515] transition-colors hover:bg-[#F3F4F6] dark:text-neutral-200 dark:hover:bg-[#1D1D23]"
-                    >
-                      <span>حسابي ومعلوماتي</span>
-                      <UserIcon className="h-4 w-4 text-neutral-500" />
-                    </button>
+                    {!isTeacher && (
+                      <button
+                        type="button"
+                        onClick={() => navigateAndClose('my_account')}
+                        className="flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-right text-xs font-bold text-[#151515] transition-colors hover:bg-[#F3F4F6] dark:text-neutral-200 dark:hover:bg-[#1D1D23]"
+                      >
+                        <span>حسابي ومعلوماتي</span>
+                        <UserIcon className="h-4 w-4 text-neutral-500" />
+                      </button>
+                    )}
 
-                    <button
-                      type="button"
-                      onClick={() => navigateAndClose('my_courses')}
-                      className="flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-right text-xs font-bold text-[#151515] transition-colors hover:bg-[#F3F4F6] dark:text-neutral-200 dark:hover:bg-[#1D1D23]"
-                    >
-                      <span>كورساتي الحالية</span>
-                      <BookmarkCheck className="h-4 w-4 text-emerald-600" />
-                    </button>
+                    {isStudent && (
+                      <button
+                        type="button"
+                        onClick={() => navigateAndClose('my_courses')}
+                        className="flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-right text-xs font-bold text-[#151515] transition-colors hover:bg-[#F3F4F6] dark:text-neutral-200 dark:hover:bg-[#1D1D23]"
+                      >
+                        <span>كورساتي الحالية</span>
+                        <BookmarkCheck className="h-4 w-4 text-emerald-600" />
+                      </button>
+                    )}
 
                     <button
                       type="button"

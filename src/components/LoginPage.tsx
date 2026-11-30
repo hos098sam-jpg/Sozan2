@@ -24,6 +24,8 @@ import { loginWithEmail } from '../auth';
 import { getSavedUsers, saveCurrentUser } from '../data/initialData';
 import { getClientAuthHeaders, saveServerAuthToken, saveSessionToken } from '../utils/authToken';
 import { getDeviceInfoPayload } from '../utils/deviceFingerprint';
+import { isSupabaseConfigured } from '../lib/supabase';
+import { supabaseLoginWithIdentifier } from '../lib/supabaseSync';
 import loginIllustration from '../assets/images/login_page_illustration_1790724497630.jpg';
 const motafalsifaLogo = '/logo.png';
 
@@ -100,7 +102,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       const localUsers = getSavedUsers();
       const cleanDigits = cleanIdentifier.replace(/\D/g, '');
       const isEmail = cleanIdentifier.includes('@');
-      const isSupervisor = cleanIdentifier.toLowerCase() === 'hos098sam@gmail.com' || cleanDigits === '01040672314';
+      const isSupervisor = cleanIdentifier.toLowerCase() === 'hos098sam@gmail.com' || cleanIdentifier.toLowerCase() === 'ho1029ssam@gmail.com' || cleanDigits === '01040672314';
 
       // Normalize Egyptian phone numbers (e.g., +2010... -> 010...)
       const normalizePhoneDigits = (p: string) => {
@@ -153,9 +155,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 : {}),
               ...(deviceInfo.fingerprintHash ? { device_fingerprint: deviceInfo.fingerprintHash } : {}),
             };
-            // Also sign in Firebase Auth client quietly when possible so Firestore listener stays active
+            // Also sign in Firebase Auth & Supabase Auth quietly when possible so cloud RLS & listeners stay active
             const fbSyncEmail = isSupervisor ? 'hos098sam@gmail.com' : (sData.user.email || '');
-            if (fbSyncEmail) {
+            if (isSupabaseConfigured()) {
+              supabaseLoginWithIdentifier(fbSyncEmail || cleanIdentifier, cleanPass).catch(() => {});
+            } else if (fbSyncEmail) {
               loginWithEmail(fbSyncEmail, cleanPass).catch(() => {});
             }
             saveCurrentUser(authedUser);
@@ -175,6 +179,30 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         console.warn('Direct server login network notice:', netErr);
       }
 
+      // 2b. Supabase Authentication (authoritative cloud login for static deployments like sozan.pages.dev)
+      if (isSupabaseConfigured()) {
+        try {
+          const sbRes = await supabaseLoginWithIdentifier(cleanIdentifier, cleanPass);
+          if (sbRes.user) {
+            const newSessionId =
+              typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                ? crypto.randomUUID()
+                : `sess_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
+            saveSessionToken(newSessionId);
+            onDismissSessionConflict?.();
+            const authedUser: User = {
+              ...sbRes.user,
+              current_session_token: newSessionId,
+              activeSessionId: newSessionId,
+              ...(deviceInfo.fingerprintHash ? { device_fingerprint: deviceInfo.fingerprintHash } : {}),
+            };
+            saveCurrentUser(authedUser);
+            onAuthSuccess(authedUser);
+            return;
+          }
+        } catch {}
+      }
+
       // 3. Fallback for accounts registered via Firebase Auth (Al-Motafalsifa only — isolated from Qalb Al-Elm)
       const candidateFbEmails = isSupervisor
         ? ['hos098sam@gmail.com']
@@ -187,7 +215,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         try {
           const fbRes = await loginWithEmail(targetFbEmail, cleanPass);
           const lowerFbEmail = targetFbEmail.toLowerCase();
-          const isFbAdmin = lowerFbEmail === 'hos098sam@gmail.com';
+          const isFbAdmin = lowerFbEmail === 'hos098sam@gmail.com' || lowerFbEmail === 'ho1029ssam@gmail.com';
           const isFbTeacher = lowerFbEmail === 'almtflsft@gmail.com';
           const matchedProfile =
             fbRes.serverUser ||

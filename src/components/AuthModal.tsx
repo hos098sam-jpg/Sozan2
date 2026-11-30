@@ -43,6 +43,8 @@ import {
 import { doc, setDoc } from 'firebase/firestore';
 import { getClientAuthHeaders, saveServerAuthToken, saveSessionToken } from '../utils/authToken';
 import { getDeviceInfoPayload } from '../utils/deviceFingerprint';
+import { isSupabaseConfigured } from '../lib/supabase';
+import { supabaseLoginWithIdentifier, supabaseSignupStudent } from '../lib/supabaseSync';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -240,7 +242,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   : `sess_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`);
               saveSessionToken(sid);
               const fbCandidateEmail = sData.user.email || targetEmail;
-              loginWithEmail(fbCandidateEmail, cleanPass).catch(() => {});
+              if (isSupabaseConfigured()) {
+                supabaseLoginWithIdentifier(fbCandidateEmail || cleanInput, cleanPass).catch(() => {});
+              } else {
+                loginWithEmail(fbCandidateEmail, cleanPass).catch(() => {});
+              }
               const authedUser: User = {
                 ...sData.user,
                 current_session_token: sid,
@@ -260,6 +266,30 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           }
         }
       } catch {}
+
+      // 2b. Supabase Authentication (works across static Cloudflare Pages & AI Studio)
+      if (isSupabaseConfigured()) {
+        try {
+          const sbRes = await supabaseLoginWithIdentifier(cleanInput, cleanPass);
+          if (sbRes.user) {
+            const sid =
+              typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+                ? crypto.randomUUID()
+                : `sess_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
+            saveSessionToken(sid);
+            const authedUser: User = {
+              ...sbRes.user,
+              current_session_token: sid,
+              activeSessionId: sid,
+              ...(deviceInfo.fingerprintHash ? { device_fingerprint: deviceInfo.fingerprintHash } : {}),
+            };
+            saveCurrentUser(authedUser);
+            onAuthSuccess(authedUser);
+            onClose();
+            return;
+          }
+        } catch {}
+      }
 
       // 3. Authoritative Firebase Authentication Fallback
       const fbUser = await loginWithEmail(targetEmail, cleanPass);
@@ -619,15 +649,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       let profile: User | null = null;
       let fbToken: string | null = null;
-      try {
-        const res = await signupWithEmail(generatedEmail, cleanPass, profileData);
-        profile = res.profile;
-        fbToken = await getIdToken().catch(() => null);
-      } catch (fbErr: any) {
-        if (fbErr?.code === "auth/email-already-in-use") {
-          setError("رقم الهاتف هذا مسجل بالفعل في المنصة بحساب آخر. يرجى تسجيل الدخول مباشرة.");
+      if (isSupabaseConfigured()) {
+        const sbRes = await supabaseSignupStudent(generatedEmail, cleanPass, profileData);
+        if (sbRes.error) {
+          setError(sbRes.error);
           setIsSubmitting(false);
           return;
+        }
+        profile = sbRes.user;
+      } else {
+        try {
+          const res = await signupWithEmail(generatedEmail, cleanPass, profileData);
+          profile = res.profile;
+          fbToken = await getIdToken().catch(() => null);
+        } catch (fbErr: any) {
+          if (fbErr?.code === "auth/email-already-in-use") {
+            setError("رقم الهاتف هذا مسجل بالفعل في المنصة بحساب آخر. يرجى تسجيل الدخول مباشرة.");
+            setIsSubmitting(false);
+            return;
+          }
         }
       }
 

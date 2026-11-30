@@ -38,6 +38,26 @@ import {
 } from '../utils/secureStorage';
 import { DEFAULT_COURSES } from './defaultCourses';
 import { getClientAuthHeaders, getClientAuthToken } from '../utils/authToken';
+import { isSupabaseConfigured } from '../lib/supabase';
+import {
+  deleteCourseFromSupabase,
+  deleteUserFromSupabase,
+  loadAccessCodesFromSupabase,
+  loadCoursesFromSupabase,
+  loadStoreKeyFromSupabase,
+  loadSubmissionsFromSupabase,
+  loadUsersFromSupabase,
+  loadWalletCodesFromSupabase,
+  redeemWalletCodeViaSupabase,
+  saveAccessCodesToSupabase,
+  saveCoursesToSupabase,
+  saveSingleUserToSupabase,
+  saveStoreKeyToSupabase,
+  saveSubmissionsToSupabase,
+  saveUsersToSupabase,
+  saveWalletCodesToSupabase,
+  subscribeToSupabaseRealtime,
+} from '../lib/supabaseSync';
 
 export const INITIAL_PLATFORM_SETTINGS: PlatformSettings = {
   platformName: 'المتفلسفة',
@@ -53,7 +73,6 @@ export const INITIAL_PLATFORM_SETTINGS: PlatformSettings = {
     { id: 'hero', visible: true, label: 'الواجهة الترحيبية الرئيسية (Hero Banner)' },
     { id: 'stats', visible: false, label: 'شريط الإحصائيات السريعة للمنصة' },
     { id: 'courses', visible: true, label: 'قسم استكشف الكورسات والمواد الدراسية' },
-    { id: 'competitions', visible: false, label: 'قسم المسابقات المجانية ولوحة الشرف' },
     { id: 'features', visible: true, label: 'قسم لماذا تختار المنصة؟ (المميزات)' },
   ],
 };
@@ -81,7 +100,7 @@ export const INITIAL_NOTIFICATIONS: PlatformNotification[] = [
   {
     id: 'notif-welcome-2027',
     title: 'مرحباً بكم في منصة المتفلسفة  لدفعة 2027 🎓',
-    message: 'نرحب بجميع الطلاب وأولياء الأمور في انطلاق المنصة التعليمية لدفعة 2027 تحت إشراف إدارة المنصة. تابعوا جدول الكورسات والامتحانات الدورية والمسابقات.',
+    message: 'نرحب بجميع الطلاب وأولياء الأمور في انطلاق المنصة التعليمية لدفعة 2027 تحت إشراف إدارة المنصة. تابعوا جدول الكورسات والامتحانات الدورية.',
     senderName: 'إدارة المنصة',
     timestamp: new Date().toLocaleDateString('ar-EG', { year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
     priority: 'urgent',
@@ -482,52 +501,82 @@ export async function saveToFirebase(collectionName: string, data: any): Promise
 
       const apiHeaders = await getClientAuthHeaders({ 'Content-Type': 'application/json' });
 
+      // 0. If Supabase is configured, persist directly to PostgreSQL (syncs AI Studio <-> sozan.pages.dev)
+      let supabaseSuccess = false;
+      if (isSupabaseConfigured()) {
+        try {
+          if (collectionName === "courses" && Array.isArray(sanitized)) {
+            supabaseSuccess = await saveCoursesToSupabase(sanitized, getDeletedCourseIds());
+          } else if (collectionName === "users" && Array.isArray(sanitized)) {
+            supabaseSuccess = await saveUsersToSupabase(sanitized);
+          } else if (collectionName === "accessCodes" || collectionName === "access_codes") {
+            supabaseSuccess = await saveAccessCodesToSupabase(sanitized);
+          } else if (collectionName === "wallet_codes") {
+            supabaseSuccess = await saveWalletCodesToSupabase(sanitized);
+          } else if (collectionName === "submissions" && Array.isArray(sanitized)) {
+            supabaseSuccess = await saveSubmissionsToSupabase(sanitized);
+          } else if (
+            collectionName === "settings" ||
+            collectionName === "notifications" ||
+            collectionName === "competitions" ||
+            collectionName === "deleted_ids"
+          ) {
+            supabaseSuccess = await saveStoreKeyToSupabase(collectionName, sanitized);
+          }
+          if (supabaseSuccess) {
+            notifyCloudStatus('connected', null);
+          }
+        } catch {}
+      }
+
       // Special handling for `users`: Automatically shard into 500-user chunks (`users_chunk_1`, `users_chunk_2`, ...)
       // so the aggregated document NEVER exceeds Firestore's 1MB limit even with 2,000+ students.
       if (collectionName === "users" && Array.isArray(sanitized)) {
-        const shardOk = await saveShardedUsersToFirestore(sanitized);
+        const shardOk = supabaseSuccess ? true : await saveShardedUsersToFirestore(sanitized);
         fetch('/api/users/save', {
           method: 'POST',
           headers: apiHeaders,
           body: JSON.stringify({ users: sanitized }),
         }).catch(() => {});
-        resolve(shardOk);
+        resolve(supabaseSuccess || shardOk);
         return;
       }
 
-      let isSuccess = false;
+      let isSuccess = supabaseSuccess;
 
-      // 1. Attempt Firestore Client SDK write
-      try {
-        await setDoc(doc(db, "al_motafalsifa_data", collectionName), {
-          data: sanitized,
-          updatedAt: new Date().toISOString(),
-        });
-        console.log(`☁️ [Firebase Firestore] تم الحفظ بنجاح في السحابة: ${collectionName}`);
-        notifyCloudStatus('connected', null);
-        isSuccess = true;
-      } catch (e: any) {
-        // 2. Fallback to Firestore REST API using the web API key
+      // 1. Attempt Firestore Client SDK write (when not already handled solely by Supabase)
+      if (!isSupabaseConfigured()) {
         try {
-          const apiKey = "AIzaSyCMQ8OcpADlcfQTuGiCez1C6snFwYyAGVU";
-          const projectId = "gen-lang-client-0904615606";
-          const restUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/al_motafalsifa_data/${collectionName}?key=${apiKey}`;
-          const res = await fetch(restUrl, {
-            method: "PATCH",
-            headers: apiHeaders,
-            body: JSON.stringify({
-              fields: {
-                data: wrapRestValue(sanitized),
-                updatedAt: { stringValue: new Date().toISOString() },
-              },
-            }),
+          await setDoc(doc(db, "al_motafalsifa_data", collectionName), {
+            data: sanitized,
+            updatedAt: new Date().toISOString(),
           });
-          if (res.ok) {
-            console.log(`☁️ [Firebase REST] تم الحفظ بنجاح عبر السحابة: ${collectionName}`);
-            notifyCloudStatus('connected', null);
-            isSuccess = true;
-          }
-        } catch {}
+          console.log(`☁️ [Firebase Firestore] تم الحفظ بنجاح في السحابة: ${collectionName}`);
+          notifyCloudStatus('connected', null);
+          isSuccess = true;
+        } catch (e: any) {
+          // 2. Fallback to Firestore REST API using the web API key
+          try {
+            const apiKey = "AIzaSyCMQ8OcpADlcfQTuGiCez1C6snFwYyAGVU";
+            const projectId = "gen-lang-client-0904615606";
+            const restUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/al_motafalsifa_data/${collectionName}?key=${apiKey}`;
+            const res = await fetch(restUrl, {
+              method: "PATCH",
+              headers: apiHeaders,
+              body: JSON.stringify({
+                fields: {
+                  data: wrapRestValue(sanitized),
+                  updatedAt: { stringValue: new Date().toISOString() },
+                },
+              }),
+            });
+            if (res.ok) {
+              console.log(`☁️ [Firebase REST] تم الحفظ بنجاح عبر السحابة: ${collectionName}`);
+              notifyCloudStatus('connected', null);
+              isSuccess = true;
+            }
+          } catch {}
+        }
       }
 
       // If courses, also broadcast to backend server API
@@ -550,6 +599,35 @@ export async function loadFromFirebase(collectionName: string, preferCacheFirst:
     (activeUser?.role === 'admin' ||
       activeUser?.role === 'teacher' ||
       auth.currentUser?.email === 'hos098sam@gmail.com');
+
+  if (isSupabaseConfigured()) {
+    try {
+      notifyCloudStatus('connecting');
+      let sbResult: any = null;
+      if (collectionName === "courses") {
+        sbResult = await loadCoursesFromSupabase();
+      } else if (collectionName === "users") {
+        sbResult = isPrivileged ? await loadUsersFromSupabase(true, activeUser?.id) : null;
+      } else if (collectionName === "accessCodes" || collectionName === "access_codes") {
+        sbResult = isPrivileged ? await loadAccessCodesFromSupabase() : null;
+      } else if (collectionName === "wallet_codes") {
+        sbResult = isPrivileged ? await loadWalletCodesFromSupabase() : null;
+      } else if (collectionName === "submissions") {
+        sbResult = await loadSubmissionsFromSupabase();
+      } else if (
+        collectionName === "settings" ||
+        collectionName === "notifications" ||
+        collectionName === "competitions" ||
+        collectionName === "deleted_ids"
+      ) {
+        sbResult = await loadStoreKeyFromSupabase(collectionName);
+      }
+      if (sbResult !== null) {
+        notifyCloudStatus('connected', null);
+        return sbResult;
+      }
+    } catch {}
+  }
 
   if (collectionName === "users") {
     if (!isPrivileged) return null;
@@ -1496,7 +1574,10 @@ export async function deleteCourseFromServer(courseId: string): Promise<boolean>
       body: JSON.stringify({ type: 'courses', id: courseId }),
     }).catch(() => {});
 
-    // 3. Save filtered array directly to Firebase Firestore SDK & REST
+    // 3. Save filtered array & delete from Supabase + Firebase
+    if (isSupabaseConfigured()) {
+      deleteCourseFromSupabase(courseId).catch(() => {});
+    }
     saveToFirebase("courses", filtered).catch(() => {});
     return true;
   } catch {
@@ -1527,13 +1608,18 @@ export async function deleteUserFromServer(userId: string): Promise<boolean> {
       body: JSON.stringify({ type: 'users', id: userId }),
     }).catch(() => {});
 
-    // 3. Save filtered array directly to Firebase Firestore
+    // 3. Delete from Supabase & Firebase Firestore
+    if (isSupabaseConfigured()) {
+      deleteUserFromSupabase(userId).catch(() => {});
+    }
     saveToFirebase("users", filtered).catch(() => {});
 
-    // 3. Delete document from users collection directly
-    try {
-      await deleteDoc(doc(db, "users", userId));
-    } catch {}
+    // 4. Delete document from users collection directly
+    if (!isSupabaseConfigured()) {
+      try {
+        await deleteDoc(doc(db, "users", userId));
+      } catch {}
+    }
 
     return true;
   } catch {
@@ -1564,33 +1650,38 @@ export async function saveSingleUserToServer(user: User): Promise<boolean> {
       body: JSON.stringify({ user }),
     }).catch(() => {});
 
-    // 2. Client Firestore SDK (writes to isolated document `users/{uid}` without plaintext password)
-    const firestoreSafeUser = { ...user, platform: 'al_motafalsifa' };
-    delete (firestoreSafeUser as any).password;
-    try {
-      await setDoc(doc(db, 'users', user.id), firestoreSafeUser, { merge: true });
-    } catch {
-      // 3. Fallback direct REST write to users/{id} with auth token
-      if (idToken) {
-        try {
-          const apiKey = "AIzaSyCMQ8OcpADlcfQTuGiCez1C6snFwYyAGVU";
-          const projectId = "gen-lang-client-0904615606";
-          const restUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/users/${encodeURIComponent(user.id)}?key=${apiKey}`;
-          const fieldsObj: Record<string, any> = {};
-          for (const [k, v] of Object.entries(firestoreSafeUser)) {
-            fieldsObj[k] = wrapRestValue(v);
-          }
-          fieldsObj['updatedAt'] = { stringValue: new Date().toISOString() };
-          await fetch(restUrl, {
-            method: 'PATCH',
-            headers: apiHeaders,
-            body: JSON.stringify({ fields: fieldsObj }),
-          });
-        } catch {}
+    // 2. Supabase sync (when configured)
+    if (isSupabaseConfigured()) {
+      saveSingleUserToSupabase(user).catch(() => {});
+    } else {
+      // 2b. Client Firestore SDK (writes to isolated document `users/{uid}` without plaintext password)
+      const firestoreSafeUser = { ...user, platform: 'al_motafalsifa' };
+      delete (firestoreSafeUser as any).password;
+      try {
+        await setDoc(doc(db, 'users', user.id), firestoreSafeUser, { merge: true });
+      } catch {
+        // 3. Fallback direct REST write to users/{id} with auth token
+        if (idToken) {
+          try {
+            const apiKey = "AIzaSyCMQ8OcpADlcfQTuGiCez1C6snFwYyAGVU";
+            const projectId = "gen-lang-client-0904615606";
+            const restUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/users/${encodeURIComponent(user.id)}?key=${apiKey}`;
+            const fieldsObj: Record<string, any> = {};
+            for (const [k, v] of Object.entries(firestoreSafeUser)) {
+              fieldsObj[k] = wrapRestValue(v);
+            }
+            fieldsObj['updatedAt'] = { stringValue: new Date().toISOString() };
+            await fetch(restUrl, {
+              method: 'PATCH',
+              headers: apiHeaders,
+              body: JSON.stringify({ fields: fieldsObj }),
+            });
+          } catch {}
+        }
       }
     }
 
-    // 4. Update sharded users list in Firestore ONLY if Admin or Teacher
+    // 4. Update sharded users list ONLY if Admin or Teacher
     const effectiveRole = activeUser?.role || user.role;
     if (effectiveRole === 'admin' || effectiveRole === 'teacher') {
       saveToFirebase('users', updated).catch(() => {});
@@ -1841,6 +1932,48 @@ export async function redeemStudentWalletCode(
       return { success: false, error: data.error };
     }
   } catch {}
+
+  // 1b. If Supabase is configured, invoke atomic SECURITY DEFINER RPC (works identically on static sozan.pages.dev!)
+  if (isSupabaseConfigured()) {
+    try {
+      const sbRes = await redeemWalletCodeViaSupabase(cleanCode);
+      if (sbRes) {
+        if (!sbRes.success) {
+          return { success: false, error: sbRes.error || 'تعذر شحن الكود.' };
+        }
+        const addedAmount = Number(sbRes.amount) || 0;
+        const newBalance = typeof sbRes.newBalance === 'number' ? sbRes.newBalance : (Number(student.walletBalance) || 0) + addedAmount;
+        const tx: WalletTransaction = {
+          id: `wtx_${Date.now()}`,
+          type: 'recharge_code',
+          amount: addedAmount,
+          balanceAfter: newBalance,
+          description: `شحن المحفظة بكود شحن (${cleanCode})`,
+          codeUsed: cleanCode,
+          createdAt: new Date().toLocaleDateString('ar-EG', {
+            year: 'numeric',
+            month: 'short',
+            day: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+        };
+        const updatedUser: User = {
+          ...student,
+          walletBalance: newBalance,
+          walletTransactions: [tx, ...(student.walletTransactions || [])].slice(0, 50),
+        };
+        saveCurrentUser(updatedUser);
+        return {
+          success: true,
+          amount: addedAmount,
+          newBalance,
+          updatedUser,
+          message: `تم شحن محفظتك بمبلغ ${addedAmount} ج.م بنجاح! 🎉`,
+        };
+      }
+    } catch {}
+  }
 
   // 2. Fallback: Check local / Firestore wallet_codes directly
   const allCodes = await fetchWalletCodesFromServer();
@@ -2155,6 +2288,7 @@ export async function loadAllFromFirebase() {
         loadFromFirebase("submissions"),
         loadFromFirebase("notifications"),
         loadFromFirebase("exams"),
+        loadFromFirebase("deleted_ids"),
       ]).catch(() => null),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), 4500)),
     ]);
@@ -2169,6 +2303,17 @@ export async function loadAllFromFirebase() {
     }
 
     if (Array.isArray(fbResults)) {
+      const fbDeleted = fbResults[8];
+      if (fbDeleted && typeof fbDeleted === 'object') {
+        syncDeletedIds(
+          fbDeleted.courses,
+          fbDeleted.users,
+          fbDeleted.exams,
+          fbDeleted.notifications,
+          fbDeleted.coupons,
+          fbDeleted.videos
+        );
+      }
       [fbCourses, fbUsers, fbCompetitions, fbSettings, fbCodes, fbSubmissions, fbNotifications, fbExams] = fbResults;
     }
   } catch {}
@@ -2188,13 +2333,13 @@ export async function loadAllFromFirebase() {
     } catch {}
   }
 
-  // Sanitize and combine courses from ALL sources (Firestore + Server Disk + Local Cache) so no course is ever lost
+  // Sanitize and combine courses from ALL sources (Supabase/Firestore + Server Disk + Local Cache) so no course is ever lost
   const deletedCourseIds = getDeletedCourseIds();
   const localCourses = getSavedCourses().filter((c) => !deletedCourseIds.includes(c.id));
   const rawFbCourses = (Array.isArray(fbCourses) ? fbCourses : []).filter((c) => c && c.id && !deletedCourseIds.includes(c.id));
   const validServerCourses = (Array.isArray(serverCourses) ? serverCourses : []).filter((c) => c && c.id && !deletedCourseIds.includes(c.id));
 
-  // Merge courses combining Cloud Firestore, Server Disk, and Local edits so redeployments never lose live courses
+  // Merge courses combining Cloud DB, Server Disk, and Local edits so redeployments never lose live courses
   const serverAndCloudCourses =
     rawFbCourses.length > 0
       ? mergeCourses(validServerCourses, rawFbCourses)
@@ -2418,6 +2563,64 @@ export function subscribeToFirebaseRealtime(callbacks: {
   onNotifications?: (notifications: PlatformNotification[]) => void;
 }) {
   const unsubs: (() => void)[] = [];
+
+  if (isSupabaseConfigured()) {
+    const sbUnsub = subscribeToSupabaseRealtime({
+      onCoursesUpdated: async () => {
+        if (!callbacks.onCourses) return;
+        const fresh = await loadCoursesFromSupabase();
+        if (Array.isArray(fresh)) {
+          const deletedIds = getDeletedCourseIds();
+          const cleaned = fresh.filter((c) => c?.id && !deletedIds.includes(c.id));
+          const activeUser = getCurrentUser();
+          setSecureCache(STORAGE_KEYS.COURSES, sanitizeCoursesForClientCache(cleaned, activeUser?.role));
+          callbacks.onCourses(cleaned);
+          notifyCloudStatus('connected', null);
+        }
+      },
+      onUsersUpdated: async () => {
+        if (!callbacks.onUsers) return;
+        const activeUser = getCurrentUser();
+        const isPriv = activeUser?.role === 'admin' || activeUser?.role === 'teacher';
+        const fresh = await loadUsersFromSupabase(isPriv, activeUser?.id);
+        if (Array.isArray(fresh) && fresh.length > 0) {
+          const deletedIds = getDeletedUserIds();
+          const cleaned = fresh.filter((u) => u?.id && !deletedIds.includes(u.id) && !isDemoOrDeletedUser(u));
+          setSecureCache(STORAGE_KEYS.USERS, sanitizeUsersForClientCache(cleaned, activeUser));
+          callbacks.onUsers(cleaned);
+          notifyCloudStatus('connected', null);
+        }
+      },
+      onSettingsUpdated: (settings) => {
+        setSecureCache(STORAGE_KEYS.PLATFORM_SETTINGS, settings);
+        callbacks.onSettings?.(settings);
+      },
+      onNotificationsUpdated: (notifications) => {
+        const deletedNotifIds = getDeletedNotificationIds();
+        const cleanNotifs = (notifications || []).filter((n) => n?.id && !deletedNotifIds.includes(n.id));
+        setSecureCache(STORAGE_KEYS.NOTIFICATIONS, cleanNotifs);
+        callbacks.onNotifications?.(cleanNotifs);
+      },
+      onDeletedIdsUpdated: async (deleted) => {
+        syncDeletedIds(deleted.courses, deleted.users, deleted.exams, deleted.notifications, deleted.coupons, deleted.videos);
+        if (callbacks.onCourses && Array.isArray(deleted.courses)) {
+          const remaining = getSavedCourses().filter((c) => !deleted.courses!.includes(c.id));
+          const activeUser = getCurrentUser();
+          setSecureCache(STORAGE_KEYS.COURSES, sanitizeCoursesForClientCache(remaining, activeUser?.role));
+          callbacks.onCourses(remaining);
+        }
+        if (callbacks.onUsers && Array.isArray(deleted.users)) {
+          const remaining = getSavedUsers().filter((u) => !deleted.users!.includes(u.id));
+          setSecureCache(STORAGE_KEYS.USERS, sanitizeUsersForClientCache(remaining, getCurrentUser()));
+          callbacks.onUsers(remaining);
+        }
+      },
+    });
+    unsubs.push(sbUnsub);
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }
 
   try {
     if (callbacks.onCourses) {

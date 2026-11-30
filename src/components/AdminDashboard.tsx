@@ -142,7 +142,6 @@ type AdminTabType =
   | 'students'
   | 'courses'
   | 'manual_exam'
-  | 'competitions'
   | 'settings'
   | 'notifications'
   | 'support_chat';
@@ -173,7 +172,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   useEffect(() => {
     if (requestedTab === 'lucky_wheel') {
       setIsLuckyWheelOpen(true);
-    } else if (requestedTab) {
+    } else if (requestedTab && requestedTab !== 'competitions') {
       setActiveTabState(requestedTab as AdminTabType);
     }
   }, [requestedTab, requestedTabNonce]);
@@ -3571,156 +3570,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* TAB 6: COMPETITIONS MANAGEMENT */}
-      {/* ========================================================================= */}
-      {activeTab === 'competitions' && (
-        <div className="space-y-6">
-          <div className="bg-white border border-slate-200 rounded-[32px] p-6 sm:p-8 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
-                <Trophy className="w-5 h-5 text-amber-500" />
-                <span>إدارة المسابقات الكبرى والتحديات</span>
-              </h3>
-              <p className="text-xs text-slate-500">
-                إضافة مسابقات لجميع الصفوف، تحديد الجوائز، والتحكم في لوحة الشرف
-              </p>
-            </div>
-
-            <button
-              onClick={() => setIsAddCompModalOpen(true)}
-              className="px-5 py-3 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition-all shadow-md shadow-amber-300 flex items-center gap-2 shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              <span>إضافة مسابقة جديدة</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {competitions.map((comp) => (
-              <div
-                key={comp.id}
-                className="bg-white border border-slate-200 rounded-[28px] overflow-hidden shadow-xs p-5 flex flex-col justify-between space-y-4"
-              >
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900">
-                      {comp.schoolYear}
-                    </span>
-                    <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                      مجانية بالكامل
-                    </span>
-                  </div>
-
-                  <h4 className="text-base font-black text-slate-900 leading-snug">{comp.title}</h4>
-                  <p className="text-xs text-slate-500 leading-relaxed">{comp.description}</p>
-
-                  <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-xs space-y-1">
-                    <span className="text-slate-400 font-bold block">الجائزة:</span>
-                    <span className="text-amber-700 font-black">{comp.prizeInfo || 'وسام التفوق'}</span>
-                  </div>
-                </div>
-
-                <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-                  <span className="text-xs text-slate-400">{comp.questions.length} أسئلة تحدي</span>
-                  <button
-                    onClick={() => handleDeleteCompetition(comp.id, comp.title)}
-                    className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition-all"
-                    title="حذف المسابقة"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Add Competition Modal */}
-          {isAddCompModalOpen && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
-              <div className="bg-white border border-slate-200 rounded-[32px] w-full max-w-lg shadow-2xl p-6 sm:p-8 space-y-4 max-h-[85vh] overflow-y-auto">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <h3 className="text-base font-black text-slate-900">إضافة مسابقة جديدة</h3>
-                  <button onClick={() => setIsAddCompModalOpen(false)} className="text-slate-400 hover:text-slate-600">
-                    ✕
-                  </button>
-                </div>
-
-                <form onSubmit={handleCreateCompetition} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">عنوان المسابقة:</label>
-                    <input
-                      type="text"
-                      required
-                      value={compTitle ?? ''}
-                      onChange={(e) => setCompTitle(e.target.value)}
-                      placeholder="مثال: تحدي أوائل الفيزياء للثانوية العامة 2027"
-                      className="w-full p-3 rounded-2xl border border-slate-200 text-xs"
-                    />
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">الصف المستهدف:</label>
-                      <select
-                        value={compYear ?? 'الصف الأول الثانوي'}
-                        onChange={(e) => setCompYear(e.target.value)}
-                        className="w-full p-3 rounded-2xl border border-slate-200 text-xs bg-white"
-                      >
-                        {OFFICIAL_SCHOOL_GRADES.map((grade) => (
-                          <option key={grade} value={grade}>
-                            {grade}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">المدة (دقيقة):</label>
-                      <input
-                        type="number"
-                        min="5"
-                        value={compDuration ?? 15}
-                        onChange={(e) => setCompDuration(Number(e.target.value))}
-                        className="w-full p-3 rounded-2xl border border-slate-200 text-xs font-mono"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">الجائزة / التكريم:</label>
-                    <input
-                      type="text"
-                      value={compPrize ?? ''}
-                      onChange={(e) => setCompPrize(e.target.value)}
-                      placeholder="مثال: وسام التفوق الذهبي + كورس مجاني مهدى من الإدارة"
-                      className="w-full p-3 rounded-2xl border border-slate-200 text-xs"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">الوصف:</label>
-                    <textarea
-                      rows={3}
-                      value={compDesc ?? ''}
-                      onChange={(e) => setCompDesc(e.target.value)}
-                      placeholder="تفاصيل المسابقة والتحدي..."
-                      className="w-full p-3 rounded-2xl border border-slate-200 text-xs"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    className="w-full py-3.5 rounded-2xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition-all shadow-md shadow-amber-300"
-                  >
-                    حفظ ونشر المسابقة فوراً 🏆
-                  </button>
-                </form>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+      {/* Competitions section removed */}
 
       {/* ========================================================================= */}
       {/* TAB 7: PLATFORM SETTINGS */}
@@ -3799,7 +3649,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <h4 className="text-sm font-black text-slate-900">إدارة وتفريغ بيانات المنصة (تجهيز الإطلاق لجوجل)</h4>
               </div>
               <p className="text-xs text-slate-500 leading-relaxed">
-                للتحكم المباشر في المنصة وتفريغ أي بيانات تجريبية (كورسات، مسابقات، حسابات طلاب، أكواد)، يمكنك استخدام أدوات التصفير السريعة التالية:
+                للتحكم المباشر في المنصة وتفريغ أي بيانات تجريبية (كورسات، حسابات طلاب، أكواد)، يمكنك استخدام أدوات التصفير السريعة التالية:
               </p>
               <div className="flex flex-wrap gap-3">
                 <button
@@ -3814,19 +3664,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="px-4 py-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-black transition-all"
                 >
                   حذف كافة الكورسات ({courses.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (window.confirm('هل أنت متأكد من حذف كافة المسابقات التنافسية؟')) {
-                      onUpdateCompetitions([]);
-                      saveCompetitions([]);
-                      showFeedback('تم تفريغ كافة المسابقات بنجاح.');
-                    }
-                  }}
-                  className="px-4 py-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-black transition-all"
-                >
-                  حذف كافة المسابقات ({competitions.length})
                 </button>
                 <button
                   type="button"
@@ -3877,7 +3714,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </span>
                     </h4>
                     <p className="text-xs text-slate-500">
-                      مزامنة الكورسات، حسابات الطلاب، المسابقات، والإعدادات لحظياً على السحابة
+                      مزامنة الكورسات، حسابات الطلاب، والإعدادات لحظياً على السحابة
                     </p>
                   </div>
                 </div>
@@ -4005,7 +3842,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
 
               {/* Data Summary Grid */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
                 <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-center">
                   <span className="text-slate-400 text-[11px] block">الكورسات المحفوظة</span>
                   <span className="text-lg font-black text-slate-900">{courses.length}</span>
@@ -4013,10 +3850,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-center">
                   <span className="text-slate-400 text-[11px] block">المستخدمين والطلاب</span>
                   <span className="text-lg font-black text-slate-900">{students.length}</span>
-                </div>
-                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-center">
-                  <span className="text-slate-400 text-[11px] block">المسابقات</span>
-                  <span className="text-lg font-black text-slate-900">{competitions.length}</span>
                 </div>
                 <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-center">
                   <span className="text-slate-400 text-[11px] block">مشروع Firebase</span>

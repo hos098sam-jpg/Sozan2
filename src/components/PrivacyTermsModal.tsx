@@ -214,10 +214,10 @@ export const PrivacyTermsModal: React.FC<PrivacyTermsModalProps> = ({
               <section className="space-y-2">
                 <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
                   <span className="w-6 h-6 rounded-lg bg-indigo-100 dark:bg-indigo-900/50 text-indigo-600 text-xs flex items-center justify-center font-bold">4</span>
-                  ضوابط الامتحانات والمسابقات ولوحة الشرف
+                  ضوابط الامتحانات والتقييم الإلكتروني
                 </h3>
                 <p className="text-slate-600 dark:text-slate-400">
-                  يلتزم الطالب بالأمانة العلمية أثناء أداء الامتحانات الدورية ومسابقات أوائل الجمهورية. تحتفظ إدارة الكنترول بالحق في إلغاء نتائج أي طالب يثبت تلاعبه بالوقت أو محاولته الغش، واستبعاده من لوحة الشرف والجوائز المالية والعينية.
+                  يلتزم الطالب بالأمانة العلمية أثناء أداء الامتحانات الدورية والتتابعية. تحتفظ إدارة الكنترول بالحق في إلغاء نتائج أي طالب يثبت تلاعبه بالوقت أو محاولته الغش.
                 </p>
               </section>
 

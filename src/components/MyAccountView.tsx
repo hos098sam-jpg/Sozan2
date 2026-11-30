@@ -540,6 +540,15 @@ export const MyAccountView: React.FC<MyAccountViewProps> = ({
     { name: 'يحتاج تدريب (<60%)', value: needsPracticeCount, color: '#f43f5e' },
   ].filter((item) => item.value > 0);
 
+  const lowerUserEmail = String(currentUser.email || '').trim().toLowerCase();
+  const isTeacherAccount = currentUser.role === 'teacher' || lowerUserEmail === 'almtflsft@gmail.com';
+  const isAdminAccount =
+    currentUser.role === 'admin' ||
+    lowerUserEmail === 'hos098sam@gmail.com' ||
+    lowerUserEmail === 'ho1029ssam@gmail.com';
+  const isAssistantAccount = currentUser.role === 'assistant' || Boolean(currentUser.isAssistant);
+  const isStaffAccount = isTeacherAccount || isAdminAccount || isAssistantAccount;
+
   return (
     <div className="space-y-6 animate-fadeIn pb-12" dir="rtl">
       {/* Account Hero Card */}
@@ -547,8 +556,10 @@ export const MyAccountView: React.FC<MyAccountViewProps> = ({
         <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="flex items-center gap-4">
             <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-indigo-600 text-white font-black text-2xl sm:text-3xl flex items-center justify-center ring-4 ring-white/10 shadow-lg shrink-0">
-              {currentUser.role === 'admin' ? (
+              {isAdminAccount ? (
                 <ShieldCheck className="w-10 h-10 text-amber-400" />
+              ) : isTeacherAccount ? (
+                <GraduationCap className="w-10 h-10 text-amber-300" />
               ) : currentUser.role === 'parent' ? (
                 <Users className="w-10 h-10 text-amber-300" />
               ) : (
@@ -569,44 +580,87 @@ export const MyAccountView: React.FC<MyAccountViewProps> = ({
                     ? currentUser.name
                     : [currentUser.firstName, currentUser.secondName, currentUser.thirdName, currentUser.lastName]
                         .filter(Boolean)
-                        .join(' ')) || 'طالب المنصة'}
+                        .join(' ')) || 'مستخدم المنصة'}
                 </h1>
                 <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold text-xs flex items-center gap-1">
                   <CheckCircle2 className="w-3 h-3" />
                   <span>حساب مفعل رسمياً</span>
                 </span>
-                {currentUser.role === 'admin' && (
+                {isAdminAccount && (
                   <span className="px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-xs">
                     المشرف العام
+                  </span>
+                )}
+                {isTeacherAccount && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black text-xs">
+                    معلمة المنصة
+                  </span>
+                )}
+                {isAssistantAccount && !isTeacherAccount && !isAdminAccount && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-indigo-400 text-slate-950 font-black text-xs">
+                    مساعد المعلمة
                   </span>
                 )}
               </div>
 
               <p className="text-xs text-indigo-200 font-medium">
-                {currentUser.schoolYear} • دفعة 2027 تحت إشراف إدارة المنصة
+                {isTeacherAccount
+                  ? `${currentUser.subject || 'الفلسفة والمنطق'} • حساب المعلمة المالكة بالمنصة`
+                  : isAdminAccount
+                  ? 'الإدارة العامة والدعم الفني لمنصة المتفلسفة'
+                  : isAssistantAccount
+                  ? `مساحة عمل المساعد • ${currentUser.assistantSpecialty || 'إدارة ومراجعة'}`
+                  : `${currentUser.schoolYear} • دفعة 2027 تحت إشراف إدارة المنصة`}
               </p>
 
-              <div className="flex items-center gap-3 text-[11px] text-slate-300 pt-1">
-                <span className="flex items-center gap-1 font-mono">
-                  <Phone className="w-3.5 h-3.5 text-indigo-400" />
-                  {currentUser.phone}
-                </span>
-                <span>•</span>
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-300 pt-1">
+                {(currentUser.phone || currentUser.email) && (
+                  <>
+                    <span className="flex items-center gap-1 font-mono" dir="ltr">
+                      <Phone className="w-3.5 h-3.5 text-indigo-400" />
+                      {currentUser.phone || currentUser.email}
+                    </span>
+                    <span>•</span>
+                  </>
+                )}
                 <span className="flex items-center gap-1">
                   <Calendar className="w-3.5 h-3.5 text-indigo-400" />
-                  تاريخ الانضمام: {currentUser.registeredAt || '2026'}
+                  تاريخ الانضمام: {currentUser.registeredAt ? String(currentUser.registeredAt).split('T')[0] : '2026'}
                 </span>
               </div>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => onNavigate && onNavigate('my_courses')}
-              className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black transition-colors shadow-xs cursor-pointer"
-            >
-              كورساتي الحالية 📚
-            </button>
+            {isTeacherAccount ? (
+              <button
+                onClick={() => onNavigate && onNavigate('teacher_dashboard')}
+                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black transition-colors shadow-xs cursor-pointer"
+              >
+                لوحة تحكم المعلمة 👩‍🏫
+              </button>
+            ) : isAdminAccount ? (
+              <button
+                onClick={() => onNavigate && onNavigate('admin')}
+                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black transition-colors shadow-xs cursor-pointer"
+              >
+                لوحة الكنترول الرئيسية 🛡️
+              </button>
+            ) : isAssistantAccount ? (
+              <button
+                onClick={() => onNavigate && onNavigate('assistant_workspace')}
+                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black transition-colors shadow-xs cursor-pointer"
+              >
+                مساحة عمل المساعد 💼
+              </button>
+            ) : (
+              <button
+                onClick={() => onNavigate && onNavigate('my_courses')}
+                className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black transition-colors shadow-xs cursor-pointer"
+              >
+                كورساتي الحالية 📚
+              </button>
+            )}
             <button
               onClick={onLogout}
               className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-rose-950/80 text-rose-300 border border-slate-700 text-xs font-bold transition-colors cursor-pointer"
@@ -617,6 +671,50 @@ export const MyAccountView: React.FC<MyAccountViewProps> = ({
         </div>
       </div>
 
+      {isStaffAccount ? (
+        <div className="space-y-6">
+          <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+            <h3 className="font-black text-base text-slate-900 dark:text-white flex items-center gap-2">
+              <UserIcon className="w-5 h-5 text-indigo-600" />
+              <span>{isTeacherAccount ? 'بيانات حساب المعلمة بالمنصة' : isAdminAccount ? 'بيانات حساب الإدارة بالمنصة' : 'بيانات حساب المساعد بالمنصة'}</span>
+            </h3>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+                <span className="text-slate-500 dark:text-slate-400 font-medium">الاسم الكامل:</span>
+                <span className="font-black text-slate-900 dark:text-white text-sm">{currentUser.name}</span>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+                <span className="text-slate-500 dark:text-slate-400 font-medium">البريد الإلكتروني الرسمي:</span>
+                <span className="font-black font-mono text-slate-900 dark:text-white" dir="ltr">{currentUser.email || '—'}</span>
+              </div>
+
+              {isTeacherAccount && (
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+                  <span className="text-slate-500 dark:text-slate-400 font-medium">المادة الدراسية:</span>
+                  <span className="font-black text-indigo-600 dark:text-indigo-400">{currentUser.subject || 'الفلسفة والمنطق'}</span>
+                </div>
+              )}
+
+              {currentUser.phone && (
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+                  <span className="text-slate-500 dark:text-slate-400 font-medium">رقم الهاتف:</span>
+                  <span className="font-black font-mono text-slate-900 dark:text-white" dir="ltr">{currentUser.phone}</span>
+                </div>
+              )}
+
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+                <span className="text-slate-500 dark:text-slate-400 font-medium">حالة الحساب في المنصة:</span>
+                <span className="font-black text-emerald-600 flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>نشط ومعتمد رسمياً</span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
       <div className="space-y-6">
           {/* Single-Device Protection & Bound Device Info Card */}
           {currentUser.role === 'student' && (
@@ -1480,11 +1578,12 @@ export const MyAccountView: React.FC<MyAccountViewProps> = ({
             </div>
           </div>
         </div>
+      )}
 
       {/* ======================================================== */}
       {/* GUARDIAN WHATSAPP VERIFICATION MODAL */}
       {/* ======================================================== */}
-      {isVerifyModalOpen && (
+      {!isStaffAccount && isVerifyModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/60 backdrop-blur-sm animate-fadeIn">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[32px] w-full max-w-lg shadow-2xl p-6 sm:p-7 relative space-y-4">
             {/* Modal Header */}

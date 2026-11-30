@@ -839,6 +839,7 @@ export function resolveAuthoritativeRoleForUser(uid?: string, email?: string, ph
   const cleanDigits = String(phone || "").replace(/\D/g, "");
   if (
     cleanEmail === "hos098sam@gmail.com" ||
+    cleanEmail === "ho1029ssam@gmail.com" ||
     uid === "admin-hosam-supervisor" ||
     uid === "admin_hos098sam" ||
     cleanDigits === "01040672314" ||
@@ -876,6 +877,7 @@ export function isStaffUser(u: any): boolean {
     u.role === "assistant" ||
     u.isAssistant === true ||
     em === "hos098sam@gmail.com" ||
+    em === "ho1029ssam@gmail.com" ||
     em === "almtflsft@gmail.com"
   );
 }
@@ -1066,7 +1068,8 @@ export async function requireAdminOrSecret(req: AuthenticatedRequest, res: expre
   const isAdm =
     verified.admin === true ||
     verified.role === "admin" ||
-    String(verified.email || "").toLowerCase() === "hos098sam@gmail.com";
+    String(verified.email || "").toLowerCase() === "hos098sam@gmail.com" ||
+    String(verified.email || "").toLowerCase() === "ho1029ssam@gmail.com";
 
   if (isAdm) {
     return next();
@@ -1087,7 +1090,8 @@ export function requireOwnerTeacherOrAdmin(req: AuthenticatedRequest, res: expre
     user.role === "admin" ||
     user.role === "teacher" ||
     em === "almtflsft@gmail.com" ||
-    em === "hos098sam@gmail.com";
+    em === "hos098sam@gmail.com" ||
+    em === "ho1029ssam@gmail.com";
 
   if (!isOwnerTeacherOrAdm) {
     return res.status(403).json({ error: "صلاحية غير كافية: هذا القسم مخصص للمعلمة المالكة أو إدارة المنصة فقط." });
@@ -1129,7 +1133,8 @@ export async function requireOwnerTeacherOrAdminOrSecret(req: AuthenticatedReque
     verified.role === "admin" ||
     verified.role === "teacher" ||
     em === "almtflsft@gmail.com" ||
-    em === "hos098sam@gmail.com"
+    em === "hos098sam@gmail.com" ||
+    em === "ho1029ssam@gmail.com"
   ) {
     return next();
   }
@@ -6275,44 +6280,69 @@ app.post("/api/auth/validate-session", verifyFirebaseToken, async (req: Authenti
 app.get("/api/auth/check-session/:userId", verifyFirebaseToken, async (req: AuthenticatedRequest, res) => {
   try {
     const { userId } = req.params;
-    if (!isStaffUser(req.user) && req.user?.uid !== userId) {
-      return res.status(403).json({ error: "غير مصرح: لا يمكنك الاطلاع على حالة جلسة مستخدم آخر." });
-    }
     const rawPhone = (req.query.phone as string) || '';
     const cleanPhone = rawPhone.replace(/\D/g, '');
+    const userEmail = String(req.user?.email || (req.query.email as string) || '').trim().toLowerCase();
+    const claimedRole = String(req.query.role || '').trim().toLowerCase();
+
     const clientSessionId =
       (req.headers['x-session-token'] as string) ||
       (req.query.sessionId as string) ||
       (req.headers['x-session-id'] as string) ||
       '';
     const clientFp = String(req.headers['x-device-fingerprint'] || '').trim();
-    const claimedRole = (req.query.role as string) || '';
 
     const diskUsers = readDiskUsers();
     const matched = diskUsers.find(
-      (u: any) => u && (u.id === userId || (cleanPhone && u.phone && String(u.phone).replace(/\D/g, '') === cleanPhone))
+      (u: any) =>
+        u &&
+        ((userId && (u.id === userId || (req.user?.uid && u.id === req.user.uid))) ||
+          (userEmail && u.email && String(u.email).trim().toLowerCase() === userEmail) ||
+          (cleanPhone && u.phone && String(u.phone).replace(/\D/g, '') === cleanPhone))
     );
 
-    const meta = getStoredSessionMeta(userId, cleanPhone);
+    const authz = resolveAuthoritativeRoleForUser(
+      userId,
+      userEmail || matched?.email,
+      cleanPhone || matched?.phone,
+      req.user?.role
+    );
+    const actualRole = authz.role;
+
+    const isStaff =
+      isStaffUser(req.user) ||
+      authz.admin ||
+      authz.isAssistant ||
+      actualRole === 'admin' ||
+      actualRole === 'teacher' ||
+      actualRole === 'assistant' ||
+      userEmail === 'hos098sam@gmail.com' ||
+      userEmail === 'ho1029ssam@gmail.com' ||
+      userEmail === 'almtflsft@gmail.com';
+
+    if (!isStaff && req.user?.uid !== userId) {
+      return res.status(403).json({ error: "غير مصرح: لا يمكنك الاطلاع على حالة جلسة مستخدم آخر." });
+    }
+
+    const meta = getStoredSessionMeta(userId, cleanPhone) || (matched ? getStoredSessionMeta(matched.id, matched.phone) : null);
     const activeSessionId = meta?.current_session_token || matched?.current_session_token || matched?.activeSessionId || null;
 
-    // SECURITY: Verify if a student attempted to tamper with their role in DevTools
+    // SECURITY: Verify if a student attempted to tamper with their role in DevTools / local storage
     let roleTampered = false;
-    const actualRole =
-      userId === 'admin-hosam-supervisor' || cleanPhone === '01040672314'
-        ? 'admin'
-        : matched?.role || 'student';
+    const isStaffClaim = claimedRole === 'admin' || claimedRole === 'teacher' || claimedRole === 'assistant';
 
-    if (
-      claimedRole &&
-      (claimedRole === 'admin' || claimedRole === 'teacher' || claimedRole === 'assistant') &&
-      actualRole === 'student'
-    ) {
+    if (isStaffClaim && !isStaff) {
+      // Confirmed student claiming elevated staff privileges
+      roleTampered = true;
+    } else if (claimedRole === 'admin' && actualRole !== 'admin' && !authz.admin && !isStaffUser({ email: userEmail, role: actualRole })) {
+      // Non-admin staff claiming top supervisor admin privileges
       roleTampered = true;
     }
 
-    const tokenMismatch = !!(activeSessionId && clientSessionId && activeSessionId !== clientSessionId);
-    const fpMismatch = !!(meta?.device_fingerprint && clientFp && meta.device_fingerprint !== clientFp);
+    // Concurrent multi-device session check strictly enforces for students (staff accounts may access across multiple devices)
+    const isStudent = actualRole === 'student' && !isStaff;
+    const tokenMismatch = isStudent && !!(activeSessionId && clientSessionId && activeSessionId !== clientSessionId);
+    const fpMismatch = isStudent && !!(meta?.device_fingerprint && clientFp && meta.device_fingerprint !== clientFp);
     const sessionKilled = tokenMismatch || fpMismatch || roleTampered;
 
     if (sessionKilled && !roleTampered) {

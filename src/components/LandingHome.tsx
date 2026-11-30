@@ -69,7 +69,6 @@ const DEFAULT_HOME_SECTIONS: HomeSectionConfig[] = [
   { id: 'hero', label: 'الواجهة الترحيبية الرئيسية (Hero Banner)', visible: true },
   { id: 'stats', label: 'شريط الإحصائيات السريعة للمنصة', visible: true },
   { id: 'courses', label: 'قسم استكشف الكورسات والمواد الدراسية', visible: true },
-  { id: 'competitions', label: 'قسم المسابقات المجانية ولوحة الشرف', visible: true },
   { id: 'features', label: 'قسم لماذا تختار المنصة؟ (المميزات)', visible: true },
 ];
 
@@ -125,58 +124,8 @@ const ScrollRevealItem: React.FC<{
   side?: 'right' | 'left';
   className?: string;
   disabled?: boolean;
-}> = ({ children, delayIndex = 0, side = 'right', className = '', disabled = false }) => {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const [isVisible, setIsVisible] = useState(disabled);
-
-  useEffect(() => {
-    if (disabled) {
-      setIsVisible(true);
-      return;
-    }
-    const el = ref.current;
-    if (!el) return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            setIsVisible(true);
-          } else if (entry.boundingClientRect.top > 60) {
-            // Reset when element is below viewport so scrolling down drops items one after another
-            setIsVisible(false);
-          }
-        });
-      },
-      {
-        threshold: 0.08,
-        rootMargin: '0px 0px -30px 0px',
-      }
-    );
-
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [disabled]);
-
-  const delayMs = delayIndex > 0 ? Math.min(delayIndex * 140, 980) : 0;
-
-  if (disabled) {
-    return <div className={className}>{children}</div>;
-  }
-
-  return (
-    <div
-      ref={ref}
-      style={delayMs > 0 ? { transitionDelay: `${delayMs}ms` } : undefined}
-      className={`reveal-on-scroll ${side === 'left' ? 'from-left-side' : ''} ${
-        isVisible ? 'is-visible' : ''
-      } ${className}`}
-    >
-      {children}
-
-            
-          </div>
-  );
+}> = ({ children, className = '' }) => {
+  return <div className={`w-full ${className}`}>{children}</div>;
 };
 
 export const LandingHome: React.FC<LandingHomeProps> = ({
@@ -441,7 +390,7 @@ export const LandingHome: React.FC<LandingHomeProps> = ({
   const buildSectionsList = (): HomeSectionConfig[] => {
     const base =
       activeSettings.homeSections && activeSettings.homeSections.length > 0
-        ? activeSettings.homeSections.filter((s) => s.id !== 'custom_blocks' && s.id !== 'teachers')
+        ? activeSettings.homeSections.filter((s) => s.id !== 'custom_blocks' && s.id !== 'teachers' && s.id !== 'competitions')
         : [...DEFAULT_HOME_SECTIONS];
 
     // Ensure all customBlocks are represented in the sections ordering list
@@ -598,7 +547,6 @@ export const LandingHome: React.FC<LandingHomeProps> = ({
   };
 
   const publishedCourses = courses.filter((c) => c.isPublished);
-  const publishedCompetitions = competitions.filter((c) => c.isPublished);
 
   const isCourseEnrolled = (courseId: string) => {
     if (!currentUser) return false;
@@ -615,7 +563,7 @@ export const LandingHome: React.FC<LandingHomeProps> = ({
     : [
         { label: 'الكورسات التعليمية والاختبارات', value: `${publishedCourses.length}` },
         { label: 'الامتحانات المتاحة بالكورسات', value: `${publishedCourses.reduce((acc, c) => acc + c.exams.length, 0)}` },
-        { label: 'المسابقات المجانية المنشورة', value: `${publishedCompetitions.length}` },
+        { label: 'الحصص والدروس المسجلة', value: `${publishedCourses.reduce((acc, c) => acc + c.lessons.length, 0)}` },
         { label: 'متابعة وتقييم فوري بالدرجات', value: '100%' },
       ];
 
@@ -1178,7 +1126,7 @@ export const LandingHome: React.FC<LandingHomeProps> = ({
                   className="flex items-center gap-4 rounded-2xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-[#16161A]"
                 >
                   <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#1769D2]/10 text-[#1769D2]">
-                    {idx === 0 ? <BookOpen className="h-5 w-5" /> : idx === 1 ? <Layers className="h-5 w-5" /> : idx === 2 ? <Trophy className="h-5 w-5" /> : <TrendingUp className="h-5 w-5" />}
+                    {idx === 0 ? <BookOpen className="h-5 w-5" /> : idx === 1 ? <Layers className="h-5 w-5" /> : idx === 2 ? <GraduationCap className="h-5 w-5" /> : <TrendingUp className="h-5 w-5" />}
                   </div>
                   <div className="min-w-0 flex-1">
                     {isVisualEditMode ? (
@@ -1398,127 +1346,47 @@ export const LandingHome: React.FC<LandingHomeProps> = ({
         );
 
       case 'competitions':
-        return (
-          <div key="competitions" className={wrapperClass}>
-            {renderAdminControls()}
-            <ScrollRevealItem disabled={isVisualEditMode}>
-              <section className="space-y-8 rounded-[32px] border border-[#E31B23]/30 bg-[#0B0B0F] bg-gradient-to-br from-[#1A0D11] via-[#101014] to-[#050507] p-8 text-white shadow-xl transition-colors dark:border-neutral-200 dark:bg-[#FFFFFF] dark:bg-none dark:text-[#151515] sm:p-10">
-                <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-                  <div className="space-y-2">
-                    <div className="inline-flex items-center gap-2 rounded-lg border border-[#E31B23]/40 bg-[#E31B23]/15 px-3 py-1 text-xs font-bold text-[#ff8b90] dark:bg-[#E31B23]/10 dark:text-[#E31B23]">
-                      <Trophy className="h-4 w-4 text-[#E31B23]" />
-                      <span>المسابقات العلمية المجانية</span>
-                    </div>
-                    <h2 className="font-display text-2xl font-black sm:text-3xl">
-                      {activeSettings.competitionsSectionTitle || 'تحديات ومسابقات أوائل الطلبة'}
-                    </h2>
-                    <p className="max-w-xl text-xs text-neutral-300 dark:text-neutral-600 sm:text-sm">
-                      {activeSettings.competitionsSectionSubtitle || 'شارك مجاناً في المسابقات الدورية وتصدر لوحة الشرف'}
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => !isVisualEditMode && onNavigate('competitions')}
-                    className="inline-flex h-10 cursor-pointer items-center gap-2 self-start rounded-xl bg-[#E31B23] px-5 text-xs font-bold text-white transition-colors hover:bg-[#B5121B] sm:self-auto"
-                  >
-                    <span>دخول ساحة المسابقات</span>
-                    <ArrowLeft className="h-4 w-4" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-                  {publishedCompetitions.map((comp, idx) => (
-                    <ScrollRevealItem key={comp.id} delayIndex={(idx % 2) + 1} disabled={isVisualEditMode}>
-                      <div
-                        onClick={() => !isVisualEditMode && onSelectCompetition(comp)}
-                        className="group flex h-full cursor-pointer flex-col justify-between space-y-5 rounded-2xl border border-white/10 bg-white/5 p-6 transition-all hover:border-[#E31B23]/50 hover:bg-white/10 dark:border-neutral-200 dark:bg-neutral-50 dark:hover:bg-neutral-100"
-                      >
-                        <div className="space-y-3">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="rounded-lg bg-emerald-500/20 px-2.5 py-1 text-[11px] font-bold text-emerald-300 dark:bg-emerald-100 dark:text-emerald-800">
-                              مسابقة مجانية
-                            </span>
-                            <span className="font-mono-num flex items-center gap-1 text-xs font-bold text-neutral-300 dark:text-neutral-700">
-                              <Clock className="h-3.5 w-3.5 text-amber-400 dark:text-amber-600" />
-                              <span>{comp.durationMinutes} دقيقة</span>
-                            </span>
-                          </div>
-
-                          <h3 className="font-display text-xl font-black text-white transition-colors group-hover:text-amber-300 dark:text-[#151515] dark:group-hover:text-[#E31B23]">
-                            {comp.title}
-                          </h3>
-                          <p className="text-xs leading-relaxed text-neutral-300 dark:text-neutral-600">
-                            {comp.description}
-                          </p>
-
-                          {comp.prizeInfo && (
-                            <div className="flex items-center gap-2 rounded-xl border border-amber-400/25 bg-amber-400/10 p-3 text-xs font-bold text-amber-300 dark:border-amber-300 dark:bg-amber-50 dark:text-amber-800">
-                              <Award className="h-4 w-4 shrink-0 text-amber-400 dark:text-amber-600" />
-                              <span>الجائزة: {comp.prizeInfo}</span>
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="flex items-center justify-between border-t border-white/10 pt-4 dark:border-neutral-200">
-                          <span className="text-xs font-bold text-neutral-400 dark:text-neutral-600">
-                            الصف المستهدف: <strong className="text-white dark:text-[#151515]">{comp.schoolYear}</strong>
-                          </span>
-                          <span className="inline-flex items-center gap-1.5 rounded-xl bg-[#E31B23] px-4 py-2 text-xs font-bold text-white transition-colors group-hover:bg-[#B5121B]">
-                            <Play className="h-3.5 w-3.5 fill-current" />
-                            <span>ابدأ التحدي الآن</span>
-                          </span>
-                        </div>
-                      </div>
-                    </ScrollRevealItem>
-                  ))}
-                </div>
-              </section>
-            </ScrollRevealItem>
-          </div>
-        );
+        return null;
 
       case 'features':
         return (
-          <div key="features" className={wrapperClass}>
+          <div key="features" className={`w-full ${wrapperClass}`}>
             {renderAdminControls()}
-            <ScrollRevealItem disabled={isVisualEditMode}>
-              <section
-                id="features"
-                className="rounded-[32px] border border-neutral-200 bg-white p-6 transition-colors dark:border-neutral-800 dark:bg-[#16161A] sm:p-10"
-              >
-                <div className="mx-auto max-w-2xl text-center">
-                  <h2 className="font-display text-2xl font-black text-[#151515] dark:text-white sm:text-3xl">
-                    {activeSettings.featuresSectionTitle || 'لماذا تختار منصة المتفلسفة؟'}
-                  </h2>
-                  <p className="mt-2 text-xs text-neutral-600 dark:text-neutral-400 sm:text-sm">
-                    {activeSettings.featuresSectionSubtitle ||
-                      'بيئة تعليمية متكاملة تجمع بين الشرح المبسط والامتحانات التسلسلية ومتابعة ولي الأمر.'}
-                  </p>
-                </div>
+            <section id="features" className="space-y-6 w-full">
+              <div className="border-b border-neutral-200 pb-4 dark:border-neutral-800">
+                <p className="text-xs font-bold text-[#E31B23]">
+                  مميزات المنصة الأكاديمية
+                </p>
+                <h2 className="font-display mt-1 text-2xl font-extrabold text-[#151515] dark:text-white sm:text-3xl">
+                  {activeSettings.featuresSectionTitle || 'لماذا تختار منصة المتفلسفة؟'}
+                </h2>
+                <p className="mt-1 text-xs text-neutral-600 dark:text-neutral-400 sm:text-sm">
+                  {activeSettings.featuresSectionSubtitle ||
+                    'بيئة تعليمية متكاملة تجمع بين الشرح المبسط والامتحانات التسلسلية ومتابعة ولي الأمر.'}
+                </p>
+              </div>
 
-                <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                    {WHY_CHOOSE_FEATURES.map((feat, idx) => (
-                      <div
-                        key={feat.number}
-                        className={`rounded-2xl border border-neutral-200/80 bg-[#F3F4F6] p-5 dark:border-neutral-800 dark:bg-[#1D1D23] ${
-                          idx === WHY_CHOOSE_FEATURES.length - 1 ? 'sm:col-span-2' : ''
-                        }`}
-                      >
-                        <span className="font-mono-num text-xs font-extrabold text-[#E31B23]">
-                          {feat.number}.
-                        </span>
-                        <h3 className="font-display mt-1 text-base font-bold text-[#151515] dark:text-white">
-                          {feat.title}
-                        </h3>
-                        <p className="mt-1 text-xs leading-relaxed text-neutral-600 dark:text-neutral-400">
-                          {feat.description}
-                        </p>
-                      </div>
-                    ))}
-                </div>
-              </section>
-            </ScrollRevealItem>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 w-full">
+                {WHY_CHOOSE_FEATURES.map((feat, idx) => (
+                  <div
+                    key={feat.number}
+                    className={`rounded-2xl border border-neutral-200 bg-white p-6 transition-all hover:border-[#E31B23]/60 dark:border-neutral-800 dark:bg-[#16161A] ${
+                      idx === WHY_CHOOSE_FEATURES.length - 1 ? 'sm:col-span-2 lg:col-span-1' : ''
+                    }`}
+                  >
+                    <span className="font-mono-num text-xs font-extrabold text-[#E31B23]">
+                      {feat.number}.
+                    </span>
+                    <h3 className="font-display mt-1 text-base font-bold text-[#151515] dark:text-white">
+                      {feat.title}
+                    </h3>
+                    <p className="mt-1.5 text-xs leading-relaxed text-neutral-600 dark:text-neutral-400">
+                      {feat.description}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
           </div>
         );
 
@@ -1528,7 +1396,7 @@ export const LandingHome: React.FC<LandingHomeProps> = ({
   };
 
   return (
-    <div className="space-y-12 pb-28">
+    <div className="w-full space-y-12 pb-28 transition-all duration-300">
       {/* Render All Ordered Sections with "+ Add Here" buttons in between when in Visual Edit Mode */}
       {renderInsertHereButton(0)}
       {sectionsList.map((sec, idx) => (
@@ -1943,7 +1811,6 @@ export const LandingHome: React.FC<LandingHomeProps> = ({
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-bold"
                   >
                     <option value="courses">صفحة الكورسات</option>
-                    <option value="competitions">صفحة المسابقات</option>
                     <option value="signup">صفحة إنشاء حساب</option>
                     <option value="login">صفحة تسجيل الدخول</option>
                     <option value="forum">منتدى النقاش</option>

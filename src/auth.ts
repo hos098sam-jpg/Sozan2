@@ -274,16 +274,17 @@ export async function fetchUserProfile(uid: string): Promise<User | null> {
         .filter(Boolean)
         .join(' ');
       const isOwnerTeacherEmail = String(data.email || '').trim().toLowerCase() === 'almtflsft@gmail.com';
+      const isOwnerAdminEmail = String(data.email || '').trim().toLowerCase() === 'hos098sam@gmail.com' || String(data.email || '').trim().toLowerCase() === 'ho1029ssam@gmail.com';
       const repairedName =
         data.name && data.name.trim() && data.name.trim() !== 'مستخدم منصة المتفلسفة ' && data.name.trim() !== 'طالب منصة المتفلسفة '
           ? data.name.trim()
-          : compositeName || (data.email === 'hos098sam@gmail.com' ? 'إدارة المنصة' : isOwnerTeacherEmail ? 'أ/ سوزان كريم فهمي' : data.name);
+          : compositeName || (isOwnerAdminEmail ? 'إدارة المنصة' : isOwnerTeacherEmail ? 'أ/ سوزان كريم فهمي' : data.name);
       const emailPhoneMatch = (data.email || '').match(/^(\d{10,14})@al-motafalsifa\.edu$/i);
       const repairedPhone = (data.phone && data.phone.trim()) || (emailPhoneMatch ? emailPhoneMatch[1] : '');
       const repairedParentPhone = (data.parentPhone && data.parentPhone.trim()) || data.fatherPhone || data.motherPhone || '';
       return {
         ...data,
-        role: isOwnerTeacherEmail ? 'teacher' : data.role,
+        role: isOwnerAdminEmail ? 'admin' : isOwnerTeacherEmail ? 'teacher' : data.role,
         name: repairedName,
         phone: repairedPhone,
         parentPhone: repairedParentPhone,

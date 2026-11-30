@@ -207,7 +207,7 @@ export const TeacherStudentProgressPage: React.FC<TeacherStudentProgressPageProp
   }, [studentProgressList, selectedCourseId, levelFilter, searchQuery]);
 
   return (
-    <div className="max-w-6xl mx-auto space-y-8 animate-fadeIn pb-16" dir="rtl">
+    <div className="w-full space-y-8 animate-fadeIn pb-16" dir="rtl">
       {/* Top Back Navigation */}
       <div className="flex items-center justify-between gap-4">
         <button

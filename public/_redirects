@@ -1,0 +1,2 @@
+/api/* /api_fallback.json 404
+/* /index.html 200

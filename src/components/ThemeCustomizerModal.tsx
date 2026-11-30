@@ -11,7 +11,6 @@ import {
   LogIn,
   UserPlus,
   BookOpen,
-  Trophy,
   Home,
   ShieldCheck,
 } from 'lucide-react';
@@ -89,7 +88,6 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
   const quickPages: { view: AppView; label: string; icon: React.ReactNode }[] = [
     { view: 'home', label: 'الرئيسية', icon: <Home className="w-3.5 h-3.5" /> },
     { view: 'courses', label: 'الكورسات', icon: <BookOpen className="w-3.5 h-3.5" /> },
-    { view: 'competitions', label: 'المسابقات', icon: <Trophy className="w-3.5 h-3.5" /> },
     { view: 'login', label: 'صفحة تسجيل الدخول', icon: <LogIn className="w-3.5 h-3.5" /> },
     { view: 'signup', label: 'صفحة إنشاء حساب', icon: <UserPlus className="w-3.5 h-3.5" /> },
   ];

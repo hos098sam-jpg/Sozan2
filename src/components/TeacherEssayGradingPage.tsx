@@ -218,7 +218,7 @@ export const TeacherEssayGradingPage: React.FC<TeacherEssayGradingPageProps> = (
   };
 
   return (
-    <div className="max-w-6xl mx-auto space-y-8 animate-fadeIn pb-16" dir="rtl">
+    <div className="w-full space-y-8 animate-fadeIn pb-16" dir="rtl">
       {/* Toast Feedback */}
       {toastMsg && (
         <div

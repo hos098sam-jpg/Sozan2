@@ -25,6 +25,8 @@ import { signupWithEmail, getIdToken } from '../auth';
 import { getSavedUsers, saveUsers, saveCurrentUser } from '../data/initialData';
 import { saveServerAuthToken, saveSessionToken } from '../utils/authToken';
 import { getDeviceInfoPayload } from '../utils/deviceFingerprint';
+import { isSupabaseConfigured } from '../lib/supabase';
+import { supabaseSignupStudent } from '../lib/supabaseSync';
 import registerIllustration from '../assets/images/register_page_illustration_1790724483777.jpg';
 const motafalsifaLogo = '/logo.png';
 
@@ -134,8 +136,9 @@ export const SignupPage: React.FC<SignupPageProps> = ({
 
       let newUser: User | null = null;
       let fbSucceeded = false;
-      try {
-        const res = await signupWithEmail(targetEmail, password, {
+
+      if (isSupabaseConfigured()) {
+        const sbSignup = await supabaseSignupStudent(targetEmail, password, {
           name: fullName,
           firstName: firstName.trim(),
           secondName: secondName.trim(),
@@ -155,18 +158,49 @@ export const SignupPage: React.FC<SignupPageProps> = ({
           religion,
           status: 'active',
         });
-        newUser = res.profile;
-        fbSucceeded = true;
-      } catch (authErr: any) {
-        if (authErr?.code === 'auth/email-already-in-use') {
-          setError('رقم الهاتف أو البريد الإلكتروني هذا مسجل بالفعل. يرجى تسجيل الدخول.');
+        if (sbSignup.error) {
+          setError(sbSignup.error);
           setLoading(false);
           return;
         }
-        console.warn('Firebase signup notice, continuing via server signup:', authErr);
+        if (sbSignup.user) {
+          newUser = sbSignup.user;
+        }
+      } else {
+        try {
+          const res = await signupWithEmail(targetEmail, password, {
+            name: fullName,
+            firstName: firstName.trim(),
+            secondName: secondName.trim(),
+            thirdName: thirdName.trim(),
+            lastName: lastName.trim(),
+            role: 'student',
+            phone: cleanPhone,
+            parentPhone: fatherPhone.trim() || motherPhone.trim(),
+            fatherPhone: fatherPhone.trim(),
+            motherPhone: motherPhone.trim(),
+            schoolYear,
+            division: effectiveDivision,
+            schoolName: schoolName.trim(),
+            governorate,
+            educationSystem,
+            gender,
+            religion,
+            status: 'active',
+          });
+          newUser = res.profile;
+          fbSucceeded = true;
+        } catch (authErr: any) {
+          if (authErr?.code === 'auth/email-already-in-use') {
+            setError('رقم الهاتف أو البريد الإلكتروني هذا مسجل بالفعل. يرجى تسجيل الدخول.');
+            setLoading(false);
+            return;
+          }
+          console.warn('Firebase signup notice, continuing via server signup:', authErr);
+        }
       }
 
-      // Persist & obtain signed HMAC token + UUID current_session_token from server
+      // Persist & obtain signed HMAC token + UUID current_session_token from server (when Express backend is available)
       const deviceInfo = await getDeviceInfoPayload().catch(() => ({
         deviceId: '',
         deviceName: '',
@@ -204,10 +238,10 @@ export const SignupPage: React.FC<SignupPageProps> = ({
           deviceFingerprint: deviceInfo.fingerprintHash,
           syncFromFirebaseAuth: fbSucceeded,
         }),
-      });
+      }).catch(() => null);
 
-      const signupData = await signupRes.json().catch(() => ({}));
-      if (signupRes.ok && signupData?.user) {
+      const signupData = signupRes ? await signupRes.json().catch(() => ({})) : {};
+      if (signupRes && signupRes.ok && signupData?.user) {
         if (signupData.token) {
           saveServerAuthToken(signupData.token);
         }

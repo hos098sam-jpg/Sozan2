@@ -15,7 +15,6 @@ import {
   Palette,
   Sparkles,
   ShieldCheck,
-  Trophy,
   User,
   Users,
   X,
@@ -76,15 +75,17 @@ export const AnimatedSidebar: React.FC<AnimatedSidebarProps> = ({
     return () => window.removeEventListener('open-motafalsifa-sidebar', openSidebar);
   }, []);
 
-  const isAdmin = currentUser?.role === 'admin' || currentUser?.email === 'hos098sam@gmail.com';
+  const isAdmin = currentUser?.role === 'admin' || currentUser?.email === 'hos098sam@gmail.com' || currentUser?.email === 'ho1029ssam@gmail.com';
+  const isTeacher = currentUser?.role === 'teacher' || currentUser?.email?.toLowerCase() === 'almtflsft@gmail.com';
+  const isStudent = currentUser?.role === 'student';
 
   const items: Array<{ id: string; label: string; icon: React.ReactNode; isSubAdmin?: boolean; adminTab?: string }> = [
     { id: 'home', label: 'الرئيسية', icon: <LayoutGrid className="h-5 w-5 shrink-0" /> },
     { id: 'courses', label: 'الكورسات', icon: <BookOpen className="h-5 w-5 shrink-0" /> },
-    ...(currentUser ? [{ id: 'my_courses', label: 'كورساتي الحالية', icon: <GraduationCap className="h-5 w-5 shrink-0" /> }] : []),
+    ...(isStudent ? [{ id: 'my_courses', label: 'كورساتي الحالية', icon: <GraduationCap className="h-5 w-5 shrink-0" /> }] : []),
+    ...(isTeacher ? [{ id: 'teacher_dashboard', label: 'لوحة تحكم المعلمة', icon: <GraduationCap className="h-5 w-5 shrink-0 text-amber-400" /> }] : []),
     { id: 'forum', label: 'ملتقى الطلاب', icon: <Users className="h-5 w-5 shrink-0" /> },
-    ...(currentUser ? [{ id: 'my_account', label: 'حسابي', icon: <User className="h-5 w-5 shrink-0" /> }] : []),
-    { id: 'competitions', label: 'المسابقات والجوائز', icon: <Trophy className="h-5 w-5 shrink-0" /> },
+    ...(currentUser && !isTeacher ? [{ id: 'my_account', label: 'حسابي', icon: <User className="h-5 w-5 shrink-0" /> }] : []),
     ...(isAdmin ? [
       { id: 'admin', label: 'لوحة الكنترول الرئيسية', icon: <ShieldCheck className="h-5 w-5 shrink-0 text-amber-400" /> },
       { id: 'admin_students', label: 'إدارة الطلاب', icon: <Users className="h-4 w-4 shrink-0 text-indigo-400" />, isSubAdmin: true, adminTab: 'students' },
@@ -92,7 +93,6 @@ export const AnimatedSidebar: React.FC<AnimatedSidebarProps> = ({
       { id: 'admin_sales', label: 'مبيعات الكورسات 💰', icon: <BarChart3 className="h-4 w-4 shrink-0 text-emerald-300" />, isSubAdmin: true, adminTab: 'weekly_sales' },
       { id: 'admin_analytics', label: 'الإحصائيات والتحليلات', icon: <BarChart3 className="h-4 w-4 shrink-0 text-amber-400" />, isSubAdmin: true, adminTab: 'analytics' },
       { id: 'admin_exams', label: 'منشئ الامتحانات اليدوي', icon: <FileEdit className="h-4 w-4 shrink-0 text-amber-400" />, isSubAdmin: true, adminTab: 'manual_exam' },
-      { id: 'admin_competitions', label: 'إدارة المسابقات الكبرى', icon: <Trophy className="h-4 w-4 shrink-0 text-rose-400" />, isSubAdmin: true, adminTab: 'competitions' },
       { id: 'admin_wheel', label: 'عجلة الحظ (كسبت معانا)', icon: <Gift className="h-4 w-4 shrink-0 text-amber-400" />, isSubAdmin: true, adminTab: 'lucky_wheel' },
       { id: 'admin_notifications', label: 'إرسال إشعار للأجهزة 📢', icon: <Bell className="h-4 w-4 shrink-0 text-amber-300" />, isSubAdmin: true, adminTab: 'notifications' },
       { id: 'admin_support', label: 'رسائل الدعم الفني 💬', icon: <MessageSquare className="h-4 w-4 shrink-0 text-amber-300" />, isSubAdmin: true, adminTab: 'support_chat' },
