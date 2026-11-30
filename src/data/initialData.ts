@@ -2575,7 +2575,6 @@ export async function loadAllFromFirebase() {
     notifications: finalNotifications,
   };
 }
-}
 
 export function subscribeToFirebaseRealtime(callbacks: {
   onCourses?: (courses: Course[]) => void;
@@ -2815,4 +2814,3 @@ export function clearLocalCache() {
     console.log("🧹 تم مسح الكاش المحلي بنجاح.");
   } catch (e) {}
 }
-
