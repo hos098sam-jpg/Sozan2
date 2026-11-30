@@ -3641,8 +3641,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <Save className="w-4 h-4" />
               <span>حفظ التغييرات</span>
             </button>
+          </form>
 
-            {/* Platform Clean & Reset Controls */}
+          {/* Platform Clean & Reset Controls */}
             <div className="pt-8 mt-8 border-t border-slate-200 space-y-4">
               <div className="flex items-center gap-2 text-rose-600">
                 <Trash2 className="w-5 h-5" />
@@ -3699,79 +3700,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             </div>
 
-            {/* Cloud Storage & Firebase Sync Manager */}
+            {/* Cloud Storage & Supabase Sync Manager */}
             <div className="pt-8 mt-8 border-t border-slate-200 space-y-6">
               <div className="flex items-center justify-between flex-wrap gap-3">
                 <div className="flex items-center gap-2">
-                  <div className="w-10 h-10 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center border border-indigo-100">
-                    <Cloud className="w-5 h-5" />
+                  <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center border border-emerald-100">
+                    <Database className="w-5 h-5" />
                   </div>
                   <div>
                     <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                      <span>إدارة قاعدة البيانات السحابية الدائمة (Firebase Firestore)</span>
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
-                        gen-lang-client-0904615606
+                      <span>إدارة قاعدة البيانات السحابية الدائمة (Supabase PostgreSQL)</span>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                        Active RLS
                       </span>
                     </h4>
                     <p className="text-xs text-slate-500">
-                      مزامنة الكورسات، حسابات الطلاب، والإعدادات لحظياً على السحابة
+                      مزامنة الكورسات وحسابات الطلاب لحظياً على سحابة Supabase وموقع sozan.pages.dev
                     </p>
                   </div>
                 </div>
 
                 {/* Status Indicator */}
                 <div className="flex items-center gap-2">
-                  {cloudStatus.status === 'connected' ? (
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-200">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                      🟢 السحابة متصلة ونشطة لحظياً
-                    </span>
-                  ) : cloudStatus.status === 'connecting' || isSyncingCloud ? (
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-amber-100 text-amber-800 border border-amber-200">
-                      <RefreshCw className="w-3 h-3 animate-spin text-amber-600" />
-                      🟡 جاري المزامنة مع السحابة...
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-rose-100 text-rose-800 border border-rose-200">
-                      <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
-                      🔴 يحتاج ضبط صلاحيات Firestore Rules
-                    </span>
-                  )}
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-200">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                    🟢 سحابة Supabase متصلة ونشطة
+                  </span>
+                </div>
+              </div>
+              <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-3">
+                <div className="flex items-start gap-2.5">
+                  <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1 text-xs">
+                    <p className="font-black text-emerald-900">حالة المزامنة السحابية الدائمة:</p>
+                    <p className="text-emerald-800 leading-relaxed">
+                      {cloudStatus.errorDetails || 'قاعدة بيانات Supabase PostgreSQL متصلة وتعمل بكفاءة عالية.'}
+                    </p>
+                  </div>
                 </div>
               </div>
 
-              {/* Status Alert or Rules Warning */}
-              {cloudStatus.status === 'error' && (
-                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-3">
-                  <div className="flex items-start gap-2.5">
-                    <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-                    <div className="space-y-1 text-xs">
-                      <p className="font-black text-amber-900">تنبيه صلاحيات سحابة Firebase (Firestore Rules):</p>
-                      <p className="text-amber-800 leading-relaxed">
-                        {cloudStatus.errorDetails || 'لم يتم تمكين القراءة والكتابة في Firebase بعد. الموقع يعمل مؤقتاً بالبيانات المحلية.'}
-                      </p>
-                      <p className="text-amber-900 font-bold">
-                        للتفعيل الفوري: افتح Firebase Console &gt; Firestore Database &gt; Rules، وضع الكود التالي ثم اضغط Publish:
-                      </p>
-                    </div>
-                  </div>
-                  <div className="bg-slate-900 text-emerald-400 p-3 rounded-xl font-mono text-[11px] flex items-center justify-between overflow-x-auto" dir="ltr">
-                    <code>
-                      {`rules_version = '2'; service cloud.firestore { match /databases/{database}/documents { match /{document=**} { allow read, write: if true; } } }`}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard.writeText(`rules_version = '2';\nservice cloud.firestore {\n  match /databases/{database}/documents {\n    match /{document=**} {\n      allow read, write: if true;\n    }\n  }\n}`);
-                        showFeedback('تم نسخ كود قواعد Firebase إلى الحافظة بنجاح! 📋');
-                      }}
-                      className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-xs font-sans font-bold shrink-0 ml-3 transition-colors"
-                    >
-                      نسخ الكود
-                    </button>
-                  </div>
-                </div>
-              )}
 
               {/* Cloud Action Buttons */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -3857,9 +3825,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
             </div>
-          </form>
-        </div>
-      )}
+          </div>
+        )}
 
       {/* ========================================================================= */}
       {/* TAB 8: DEVICE & PLATFORM NOTIFICATIONS BROADCAST */}

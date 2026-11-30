@@ -1,5 +1,6 @@
 import { auth } from '../auth';
 import { getStableBrowserFingerprint } from './deviceFingerprint';
+import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabase';
 
 const SERVER_TOKEN_STORAGE_KEY = 'al_motafalsifa_auth_token';
 const SESSION_TOKEN_STORAGE_KEY = 'al_motafalsifa_current_session_token';
@@ -89,6 +90,20 @@ export function clearServerAuthToken(): void {
 }
 
 export async function getClientAuthToken(): Promise<string | null> {
+  if (isSupabaseConfigured()) {
+    try {
+      const sb = getSupabaseClient();
+      if (sb) {
+        const { data } = await sb.auth.getSession();
+        const sbToken = data?.session?.access_token;
+        if (sbToken && sbToken.trim()) {
+          return sbToken.trim();
+        }
+      }
+    } catch {
+      // ignore Supabase token lookup errors
+    }
+  }
   try {
     const currentUser = auth?.currentUser;
     if (currentUser) {

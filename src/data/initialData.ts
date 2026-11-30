@@ -42,6 +42,7 @@ import { isSupabaseConfigured } from '../lib/supabase';
 import {
   deleteCourseFromSupabase,
   deleteUserFromSupabase,
+  getLastSupabaseError,
   loadAccessCodesFromSupabase,
   loadCoursesFromSupabase,
   loadStoreKeyFromSupabase,
@@ -519,20 +520,28 @@ export async function saveToFirebase(collectionName: string, data: any): Promise
             collectionName === "settings" ||
             collectionName === "notifications" ||
             collectionName === "competitions" ||
-            collectionName === "deleted_ids"
+            collectionName === "deleted_ids" ||
+            collectionName === "exams"
           ) {
             supabaseSuccess = await saveStoreKeyToSupabase(collectionName, sanitized);
           }
           if (supabaseSuccess) {
             notifyCloudStatus('connected', null);
+          } else {
+            notifyCloudStatus(
+              'error',
+              getLastSupabaseError() || 'تعذر الحفظ في Supabase — تأكد من تشغيل schema.sql وتسجيل الدخول بحساب الإدارة.'
+            );
           }
-        } catch {}
+        } catch (err: any) {
+          notifyCloudStatus('error', err?.message || getLastSupabaseError() || 'خطأ في الحفظ على Supabase');
+        }
       }
 
       // Special handling for `users`: Automatically shard into 500-user chunks (`users_chunk_1`, `users_chunk_2`, ...)
       // so the aggregated document NEVER exceeds Firestore's 1MB limit even with 2,000+ students.
       if (collectionName === "users" && Array.isArray(sanitized)) {
-        const shardOk = supabaseSuccess ? true : await saveShardedUsersToFirestore(sanitized);
+        const shardOk = isSupabaseConfigured() ? supabaseSuccess : await saveShardedUsersToFirestore(sanitized);
         fetch('/api/users/save', {
           method: 'POST',
           headers: apiHeaders,
@@ -544,7 +553,7 @@ export async function saveToFirebase(collectionName: string, data: any): Promise
 
       let isSuccess = supabaseSuccess;
 
-      // 1. Attempt Firestore Client SDK write (when not already handled solely by Supabase)
+      // 1. Attempt Firestore Client SDK write (when not configured to use Supabase)
       if (!isSupabaseConfigured()) {
         try {
           await setDoc(doc(db, "al_motafalsifa_data", collectionName), {
@@ -594,11 +603,13 @@ export async function saveToFirebase(collectionName: string, data: any): Promise
 export async function loadFromFirebase(collectionName: string, preferCacheFirst: boolean = true): Promise<any | null> {
   const activeUser = getCurrentUser();
   const hasToken = Boolean(await getClientAuthToken());
+  const fbEmail = (auth.currentUser?.email || activeUser?.email || '').trim().toLowerCase();
   const isPrivileged =
     hasToken &&
     (activeUser?.role === 'admin' ||
       activeUser?.role === 'teacher' ||
-      auth.currentUser?.email === 'hos098sam@gmail.com');
+      fbEmail === 'hos098sam@gmail.com' ||
+      fbEmail === 'ho1029ssam@gmail.com');
 
   if (isSupabaseConfigured()) {
     try {
@@ -607,7 +618,7 @@ export async function loadFromFirebase(collectionName: string, preferCacheFirst:
       if (collectionName === "courses") {
         sbResult = await loadCoursesFromSupabase();
       } else if (collectionName === "users") {
-        sbResult = isPrivileged ? await loadUsersFromSupabase(true, activeUser?.id) : null;
+        sbResult = await loadUsersFromSupabase(isPrivileged, activeUser?.id);
       } else if (collectionName === "accessCodes" || collectionName === "access_codes") {
         sbResult = isPrivileged ? await loadAccessCodesFromSupabase() : null;
       } else if (collectionName === "wallet_codes") {
@@ -618,7 +629,8 @@ export async function loadFromFirebase(collectionName: string, preferCacheFirst:
         collectionName === "settings" ||
         collectionName === "notifications" ||
         collectionName === "competitions" ||
-        collectionName === "deleted_ids"
+        collectionName === "deleted_ids" ||
+        collectionName === "exams"
       ) {
         sbResult = await loadStoreKeyFromSupabase(collectionName);
       }
@@ -626,7 +638,15 @@ export async function loadFromFirebase(collectionName: string, preferCacheFirst:
         notifyCloudStatus('connected', null);
         return sbResult;
       }
-    } catch {}
+      const sbErr = getLastSupabaseError();
+      if (sbErr) {
+        notifyCloudStatus('error', sbErr);
+      }
+      return null;
+    } catch (err: any) {
+      notifyCloudStatus('error', err?.message || getLastSupabaseError() || 'تعذر التحميل من Supabase');
+      return null;
+    }
   }
 
   if (collectionName === "users") {
@@ -2250,7 +2270,9 @@ export async function forcePushAllToFirebase() {
 // === ASYNC LOAD FROM FIREBASE WITH DEMO DATA FILTERING ===
 
 export async function loadAllFromFirebase() {
-  // Run fast server fetch and Firebase cloud fetch in PARALLEL (reduces load time by 50%+)
+  const supabaseActive = isSupabaseConfigured();
+
+  // Run fast server fetch and Cloud DB fetch in PARALLEL
   let serverCourses: Course[] = [];
   let serverExams: CourseExam[] = [];
   let serverUsers: User[] = [];
@@ -2267,16 +2289,14 @@ export async function loadAllFromFirebase() {
 
   try {
     const authHeaders = await getClientAuthHeaders();
-    const serverFetchPromise = Promise.race([
-      fetch('/api/platform-data', { headers: authHeaders })
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null)
-        .then(async (res) => {
-          if (res) return res;
-          return fetch('/initial_platform_data.json').then((r) => (r.ok ? r.json() : null)).catch(() => null);
-        }),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500)),
-    ]);
+    const serverFetchPromise = supabaseActive
+      ? Promise.resolve(null)
+      : Promise.race([
+          fetch('/api/platform-data', { headers: authHeaders })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500)),
+        ]);
 
     const fbAllPromise = Promise.race([
       Promise.all([
@@ -2290,7 +2310,7 @@ export async function loadAllFromFirebase() {
         loadFromFirebase("exams"),
         loadFromFirebase("deleted_ids"),
       ]).catch(() => null),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4500)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 5500)),
     ]);
 
     const [sData, fbResults] = await Promise.all([serverFetchPromise, fbAllPromise]);
@@ -2318,14 +2338,14 @@ export async function loadAllFromFirebase() {
     }
   } catch {}
 
-  if (serverCourses.length === 0) {
+  if (!supabaseActive && serverCourses.length === 0) {
     try {
       const authHeaders = await getClientAuthHeaders();
       const scRes = await fetch('/api/courses', { headers: authHeaders }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
       if (scRes && Array.isArray(scRes.courses)) serverCourses = scRes.courses;
     } catch {}
   }
-  if (serverExams.length === 0) {
+  if (!supabaseActive && serverExams.length === 0) {
     try {
       const authHeaders = await getClientAuthHeaders();
       const seRes = await fetch('/api/exams', { headers: authHeaders }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
@@ -2333,34 +2353,38 @@ export async function loadAllFromFirebase() {
     } catch {}
   }
 
-  // Sanitize and combine courses from ALL sources (Supabase/Firestore + Server Disk + Local Cache) so no course is ever lost
   const deletedCourseIds = getDeletedCourseIds();
-  const localCourses = getSavedCourses().filter((c) => !deletedCourseIds.includes(c.id));
   const rawFbCourses = (Array.isArray(fbCourses) ? fbCourses : []).filter((c) => c && c.id && !deletedCourseIds.includes(c.id));
-  const validServerCourses = (Array.isArray(serverCourses) ? serverCourses : []).filter((c) => c && c.id && !deletedCourseIds.includes(c.id));
 
-  // Merge courses combining Cloud DB, Server Disk, and Local edits so redeployments never lose live courses
-  const serverAndCloudCourses =
-    rawFbCourses.length > 0
-      ? mergeCourses(validServerCourses, rawFbCourses)
-      : validServerCourses;
-  let finalCourses: Course[] =
-    localCourses.length > 0
-      ? mergeCourses(serverAndCloudCourses, localCourses)
-      : serverAndCloudCourses;
+  let finalCourses: Course[] = [];
+  if (supabaseActive && Array.isArray(fbCourses)) {
+    // Authoritative Single Source of Truth: never resurrect stale localStorage or server-disk courses over Supabase
+    finalCourses = rawFbCourses;
+  } else {
+    const localCourses = getSavedCourses().filter((c) => !deletedCourseIds.includes(c.id));
+    const validServerCourses = (Array.isArray(serverCourses) ? serverCourses : []).filter((c) => c && c.id && !deletedCourseIds.includes(c.id));
+    const serverAndCloudCourses =
+      rawFbCourses.length > 0
+        ? mergeCourses(validServerCourses, rawFbCourses)
+        : validServerCourses;
+    finalCourses =
+      localCourses.length > 0
+        ? mergeCourses(serverAndCloudCourses, localCourses)
+        : serverAndCloudCourses;
 
-  // If cloud had fewer courses than final merged courses, push merged courses back to cloud & server
-  if (finalCourses.length > rawFbCourses.length && finalCourses.length > 0) {
-    saveToFirebase("courses", finalCourses).catch(() => {});
-    syncCoursesToServer(finalCourses).catch(() => {});
+    if (!supabaseActive && finalCourses.length > rawFbCourses.length && finalCourses.length > 0) {
+      saveToFirebase("courses", finalCourses).catch(() => {});
+      syncCoursesToServer(finalCourses).catch(() => {});
+    }
   }
 
-  // Merge standalone exams (from Firestore 'exams' and server '/api/exams')
+  // Merge standalone exams (from Cloud 'exams' and server '/api/exams')
   const allStandaloneExams: CourseExam[] = [];
   if (Array.isArray(fbExams)) allStandaloneExams.push(...fbExams);
-  if (Array.isArray(serverExams)) allStandaloneExams.push(...serverExams);
-  const localExams = getSavedExams();
-  allStandaloneExams.push(...localExams);
+  if (!supabaseActive && Array.isArray(serverExams)) allStandaloneExams.push(...serverExams);
+  if (!supabaseActive) {
+    allStandaloneExams.push(...getSavedExams());
+  }
 
   if (allStandaloneExams.length > 0 && finalCourses.length > 0) {
     const deletedExamIds = getDeletedExamIds();
@@ -2404,118 +2428,115 @@ export async function loadAllFromFirebase() {
   const activeUser = getCurrentUser();
   const isPrivileged = activeUser?.role === 'admin' || activeUser?.role === 'teacher';
 
-  // Persist the consolidated state to AES-encrypted local storage (stripping model answers on student devices)
-  if (finalCourses.length > 0) {
+  // Persist the consolidated state to AES-encrypted local storage (authoritatively clearing deleted courses when Supabase returns [])
+  if (supabaseActive && Array.isArray(fbCourses)) {
+    setSecureCache(STORAGE_KEYS.COURSES, sanitizeCoursesForClientCache(finalCourses, activeUser?.role));
+  } else if (finalCourses.length > 0) {
     setSecureCache(STORAGE_KEYS.COURSES, sanitizeCoursesForClientCache(finalCourses, activeUser?.role));
   }
 
-  // Sanitize Firebase users:
-  // - If Admin/Teacher: fetch from 'users' collection + sharded chunks + server users
-  // - If Student: ONLY fetch own users/{uid} document + public teacher profiles (protects 50,000 daily read quota & student privacy!)
+  // Load users
   let finalUsers: User[] = [];
   try {
-    const userMap = new Map<string, User>();
+    const currentDeletedUserIds = getDeletedUserIds();
+    if (supabaseActive && Array.isArray(fbUsers)) {
+      finalUsers = fbUsers.filter((u: any) => u && u.id && !isDemoOrDeletedUser(u) && !currentDeletedUserIds.includes(u.id));
+    } else {
+      const userMap = new Map<string, User>();
 
-    if (isPrivileged && auth.currentUser) {
-      // 1. Privileged Admin/Teacher: Fetch student profiles from 'users' collection
-      try {
-        const usersColPromise = getDocs(collection(db, 'users'));
-        const timeoutColPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500));
-        const usersColSnap: any = await Promise.race([usersColPromise, timeoutColPromise]);
-        if (usersColSnap && typeof usersColSnap.forEach === 'function') {
-          usersColSnap.forEach((d: any) => {
-            if (d.exists()) {
-              const u = { id: d.id, ...d.data() } as User;
-              if (!isDemoOrDeletedUser(u)) {
-                userMap.set(u.id, u);
-              }
-            }
-          });
-          console.log(`✅ [Firebase Users Collection] تم تجميع ${userMap.size} حساب من قاعدة بيانات Firestore`);
-        }
-      } catch (e) {
-        console.warn('Direct users collection fetch notice:', e);
-      }
-    } else if (activeUser?.id && auth.currentUser?.uid === activeUser.id) {
-      // Student: Only read their own dedicated document `users/{uid}` when authenticated as that UID
-      try {
-        let ownSnap: any = null;
+      if (!supabaseActive && isPrivileged && auth.currentUser) {
         try {
-          ownSnap = await getDocFromCache(doc(db, 'users', activeUser.id));
-        } catch {}
-        if (!ownSnap || !ownSnap.exists()) {
-          ownSnap = await getDoc(doc(db, 'users', activeUser.id));
-        }
-        if (ownSnap && ownSnap.exists()) {
-          const ownData = { id: ownSnap.id, ...ownSnap.data() } as User;
-          userMap.set(ownData.id, ownData);
-        }
-      } catch {}
-    }
-
-    // Include server users if fetched
-    if (serverUsers.length > 0) {
-      serverUsers.forEach((u) => {
-        if (u?.id && !userMap.has(u.id) && !isDemoOrDeletedUser(u)) {
-          userMap.set(u.id, u);
-        }
-      });
-    }
-
-    // 2. Merge with sharded users if privileged or for public teachers
-    if (Array.isArray(fbUsers)) {
-      fbUsers.forEach((u: any) => {
-        if (u?.id && !isDemoOrDeletedUser(u)) {
-          if (isPrivileged || u.role === 'teacher' || (activeUser?.id && u.id === activeUser.id)) {
-            if (!userMap.has(u.id)) {
-              userMap.set(u.id, u);
-            } else {
-              const existing = userMap.get(u.id)!;
-              userMap.set(u.id, {
-                ...existing,
-                ...u,
-                activeSessionId: existing.activeSessionId || u.activeSessionId,
-                lastLoginAt: existing.lastLoginAt || u.lastLoginAt,
-              });
-            }
+          const usersColPromise = getDocs(collection(db, 'users'));
+          const timeoutColPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500));
+          const usersColSnap: any = await Promise.race([usersColPromise, timeoutColPromise]);
+          if (usersColSnap && typeof usersColSnap.forEach === 'function') {
+            usersColSnap.forEach((d: any) => {
+              if (d.exists()) {
+                const u = { id: d.id, ...d.data() } as User;
+                if (!isDemoOrDeletedUser(u)) {
+                  userMap.set(u.id, u);
+                }
+              }
+            });
           }
+        } catch (e) {
+          console.warn('Direct users collection fetch notice:', e);
         }
-      });
-    }
+      } else if (!supabaseActive && activeUser?.id && auth.currentUser?.uid === activeUser.id) {
+        try {
+          let ownSnap: any = null;
+          try {
+            ownSnap = await getDocFromCache(doc(db, 'users', activeUser.id));
+          } catch {}
+          if (!ownSnap || !ownSnap.exists()) {
+            ownSnap = await getDoc(doc(db, 'users', activeUser.id));
+          }
+          if (ownSnap && ownSnap.exists()) {
+            const ownData = { id: ownSnap.id, ...ownSnap.data() } as User;
+            userMap.set(ownData.id, ownData);
+          }
+        } catch {}
+      }
 
-    // 2.5 Merge with server users (/api/users) for privileged staff only
-    if (isPrivileged && serverUsers.length === 0) {
-      try {
-        const headers = await getClientAuthHeaders();
-        const serverUsersRes = await fetch('/api/users', { headers }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-        if (serverUsersRes && Array.isArray(serverUsersRes.users)) {
-          serverUsersRes.users.forEach((u: any) => {
-            if (u?.id && !isDemoOrDeletedUser(u)) {
+      if (serverUsers.length > 0) {
+        serverUsers.forEach((u) => {
+          if (u?.id && !userMap.has(u.id) && !isDemoOrDeletedUser(u)) {
+            userMap.set(u.id, u);
+          }
+        });
+      }
+
+      if (Array.isArray(fbUsers)) {
+        fbUsers.forEach((u: any) => {
+          if (u?.id && !isDemoOrDeletedUser(u)) {
+            if (isPrivileged || u.role === 'teacher' || (activeUser?.id && u.id === activeUser.id)) {
               if (!userMap.has(u.id)) {
                 userMap.set(u.id, u);
               } else {
                 const existing = userMap.get(u.id)!;
-                userMap.set(u.id, { ...existing, ...u });
+                userMap.set(u.id, {
+                  ...existing,
+                  ...u,
+                  activeSessionId: existing.activeSessionId || u.activeSessionId,
+                  lastLoginAt: existing.lastLoginAt || u.lastLoginAt,
+                });
               }
             }
-          });
-        }
-      } catch {}
-    }
-
-    // 3. Merge with local cache
-    getSavedUsers().forEach((u) => {
-      if (u?.id && !isDemoOrDeletedUser(u)) {
-        if (!userMap.has(u.id)) {
-          userMap.set(u.id, u);
-        }
+          }
+        });
       }
-    });
 
-    const currentDeletedUserIds = getDeletedUserIds();
-    finalUsers = Array.from(userMap.values()).filter((u) => u && u.id && !currentDeletedUserIds.includes(u.id));
-    if (isPrivileged && finalUsers.length > 0) {
-      saveToFirebase("users", finalUsers);
+      if (isPrivileged && serverUsers.length === 0) {
+        try {
+          const headers = await getClientAuthHeaders();
+          const serverUsersRes = await fetch('/api/users', { headers }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+          if (serverUsersRes && Array.isArray(serverUsersRes.users)) {
+            serverUsersRes.users.forEach((u: any) => {
+              if (u?.id && !isDemoOrDeletedUser(u)) {
+                if (!userMap.has(u.id)) {
+                  userMap.set(u.id, u);
+                } else {
+                  const existing = userMap.get(u.id)!;
+                  userMap.set(u.id, { ...existing, ...u });
+                }
+              }
+            });
+          }
+        } catch {}
+      }
+
+      getSavedUsers().forEach((u) => {
+        if (u?.id && !isDemoOrDeletedUser(u)) {
+          if (!userMap.has(u.id)) {
+            userMap.set(u.id, u);
+          }
+        }
+      });
+
+      finalUsers = Array.from(userMap.values()).filter((u) => u && u.id && !currentDeletedUserIds.includes(u.id));
+      if (!supabaseActive && isPrivileged && finalUsers.length > 0) {
+        saveToFirebase("users", finalUsers);
+      }
     }
   } catch (err) {
     console.warn('Error aggregating users in loadAllFromFirebase:', err);
@@ -2553,6 +2574,7 @@ export async function loadAllFromFirebase() {
     submissions: finalSubmissions,
     notifications: finalNotifications,
   };
+}
 }
 
 export function subscribeToFirebaseRealtime(callbacks: {
