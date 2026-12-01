@@ -596,9 +596,26 @@ export async function supabaseConnectAdminSession(
         },
       });
       if (error) {
-        return { success: false, error: error.message };
+        if (/already registered|already exists/i.test(error.message)) {
+          const { data: signInData, error: signInErr } = await client.auth.signInWithPassword({
+            email: cleanEmail,
+            password: cleanPass,
+          });
+          if (!signInErr && signInData?.session) {
+            return { success: true, signedInEmail: signInData.user?.email || cleanEmail };
+          }
+          return { success: false, error: 'هذا البريد مسجل مسبقاً في Supabase Auth. يرجى اختيار تسجيل دخول جلسة Supabase.' };
+        }
+        return { success: false, error: formatSupabaseSyncError(error, error.message) };
       }
       if (!data.session) {
+        const { data: signInData2 } = await client.auth.signInWithPassword({
+          email: cleanEmail,
+          password: cleanPass,
+        });
+        if (signInData2?.session) {
+          return { success: true, signedInEmail: signInData2.user?.email || cleanEmail };
+        }
         return {
           success: false,
           needsEmailConfirmation: true,
@@ -633,7 +650,7 @@ export async function supabaseConnectAdminSession(
     if (error || !data?.user) {
       return {
         success: false,
-        error: error?.message || 'بيانات الدخول غير صحيحة في Supabase Auth.',
+        error: formatSupabaseSyncError(error, 'بيانات الدخول غير صحيحة في Supabase Auth.'),
       };
     }
     const adminRow: User = {
@@ -654,7 +671,7 @@ export async function supabaseConnectAdminSession(
     await client.from('platform_users').upsert(mapUserToRow(adminRow, data.user.id), { onConflict: 'id' });
     return { success: true, signedInEmail: data.user.email || cleanEmail };
   } catch (err: any) {
-    return { success: false, error: err?.message || 'تعذر ربط جلسة الإدارة مع Supabase Auth.' };
+    return { success: false, error: formatSupabaseSyncError(err, 'تعذر ربط جلسة الإدارة مع Supabase Auth.') };
   }
 }
 

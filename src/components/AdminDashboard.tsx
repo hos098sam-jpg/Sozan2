@@ -121,6 +121,8 @@ import {
   setSupabaseRuntimeConfig,
   clearSupabaseRuntimeConfig,
   isSupabaseConfigured,
+  normalizeSupabaseUrl,
+  normalizeSupabaseKey,
 } from '../lib/supabase';
 import {
   checkSupabaseHealth,
@@ -136,10 +138,10 @@ interface AdminDashboardProps {
   platformSettings: PlatformSettings;
   requestedTab?: string | null;
   requestedTabNonce?: number;
-  onUpdateCourses: (courses: Course[]) => void;
-  onUpdateCompetitions: (competitions: Competition[]) => void;
-  onUpdateStudents: (students: User[]) => void;
-  onUpdateSettings: (settings: PlatformSettings) => void;
+  onUpdateCourses: (courses: Course[], skipPersist?: boolean) => void;
+  onUpdateCompetitions: (competitions: Competition[], skipPersist?: boolean) => void;
+  onUpdateStudents: (students: User[], skipPersist?: boolean) => void;
+  onUpdateSettings: (settings: PlatformSettings, skipPersist?: boolean) => void;
   onOpenAuth: () => void;
   onOpenHomeVisualEditor?: () => void;
   onOpenThemeCustomizer?: () => void;
@@ -238,8 +240,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, [supabaseUrlInput, supabaseKeyInput]);
 
   const handleSaveAndTestSupabase = async () => {
-    const cleanUrl = supabaseUrlInput.trim().replace(/\/+$/, '');
-    const cleanKey = supabaseKeyInput.trim();
+    const cleanUrl = normalizeSupabaseUrl(supabaseUrlInput);
+    const cleanKey = normalizeSupabaseKey(supabaseKeyInput);
     if (!cleanUrl || !cleanKey) {
       showFeedback('يرجى إدخال رابط مشروع Supabase والمفتاح العام أولاً.', 'error');
       return;
@@ -266,9 +268,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           'success'
         );
         const data = await loadAllFromCloud();
-        if (data.courses) onUpdateCourses(data.courses);
-        if (data.users) onUpdateStudents(data.users);
-        if (data.settings) onUpdateSettings(data.settings);
+        if (data.courses) onUpdateCourses(data.courses, true);
+        if (data.users) onUpdateStudents(data.users, true);
+        if (data.settings) onUpdateSettings(data.settings, true);
       } else {
         showFeedback(health.error || 'تعذر الاتصال بـ Supabase، يرجى التأكد من تنفيذ schema.sql', 'error');
       }
@@ -4096,10 +4098,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     showFeedback('جاري جلب أحدث البيانات من سحابة Supabase...');
                     try {
                       const data = await loadAllFromCloud();
-                      if (data.courses) onUpdateCourses(data.courses);
-                      if (data.users) onUpdateStudents(data.users);
-                      if (data.competitions) onUpdateCompetitions(data.competitions);
-                      if (data.settings) onUpdateSettings(data.settings);
+                      if (data.courses) onUpdateCourses(data.courses, true);
+                      if (data.users) onUpdateStudents(data.users, true);
+                      if (data.competitions) onUpdateCompetitions(data.competitions, true);
+                      if (data.settings) onUpdateSettings(data.settings, true);
                       showFeedback('تم استيراد وتحديث البيانات من سحابة Supabase بنجاح! 🔄', 'success');
                     } catch (e: any) {
                       showFeedback('فشل استيراد البيانات من السحابة', 'error');

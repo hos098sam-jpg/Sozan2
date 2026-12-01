@@ -1692,14 +1692,21 @@ export function getSavedUsers(): User[] {
 export function saveUsers(users: User[]) {
   const cleaned = users.filter((u) => !isDemoOrDeletedUser(u));
   const activeUser = getCurrentUser();
+  const isStaff = activeUser && (activeUser.role === 'admin' || activeUser.role === 'teacher' || activeUser.email?.toLowerCase() === 'almtflsft@gmail.com');
+
   setSecureCache(STORAGE_KEYS.USERS, sanitizeUsersForClientCache(cleaned, activeUser));
+
+  if (!isStaff) {
+    // Students only update local cache and call saveSingleUserToServer instead of full staff array
+    return;
+  }
 
   // 1. Save to Cloud (Supabase)
   saveToCloud("users", cleaned).catch((err) => {
     console.warn("Client Cloud users save notice:", err);
   });
 
-  // 2. ALWAYS sync to server backend /api/users/save so server disk stays strictly in sync
+  // 2. Sync to server backend /api/users/save for staff
   (async () => {
     try {
       const headers = await getClientAuthHeaders({ 'Content-Type': 'application/json' });
@@ -1905,21 +1912,26 @@ export async function loadAllFromCloud() {
   const deletedCourseIds = getDeletedCourseIds();
   const rawFbCourses = (Array.isArray(fbCourses) ? fbCourses : []).filter((c) => c && c.id && !deletedCourseIds.includes(c.id));
 
+  const localCourses = getSavedCourses().filter((c) => !deletedCourseIds.includes(c.id));
+  const validServerCourses = (Array.isArray(serverCourses) ? serverCourses : []).filter((c) => c && c.id && !deletedCourseIds.includes(c.id));
+  const mergedLocalServer = localCourses.length > 0 ? mergeCourses(validServerCourses, localCourses) : validServerCourses;
+
   let finalCourses: Course[] = [];
   if (supabaseActive && Array.isArray(fbCourses)) {
-    // Authoritative Single Source of Truth: never resurrect stale localStorage or server-disk courses over Supabase
-    finalCourses = rawFbCourses;
+    if (rawFbCourses.length === 0 && mergedLocalServer.length > 0) {
+      finalCourses = mergedLocalServer;
+      saveToCloud("courses", finalCourses).catch(() => {});
+    } else {
+      finalCourses = rawFbCourses.length > 0 && mergedLocalServer.length > 0
+        ? mergeCourses(rawFbCourses, mergedLocalServer)
+        : (rawFbCourses.length > 0 ? rawFbCourses : mergedLocalServer);
+    }
   } else {
-    const localCourses = getSavedCourses().filter((c) => !deletedCourseIds.includes(c.id));
-    const validServerCourses = (Array.isArray(serverCourses) ? serverCourses : []).filter((c) => c && c.id && !deletedCourseIds.includes(c.id));
     const serverAndCloudCourses =
       rawFbCourses.length > 0
-        ? mergeCourses(validServerCourses, rawFbCourses)
-        : validServerCourses;
-    finalCourses =
-      localCourses.length > 0
-        ? mergeCourses(serverAndCloudCourses, localCourses)
-        : serverAndCloudCourses;
+        ? mergeCourses(mergedLocalServer, rawFbCourses)
+        : mergedLocalServer;
+    finalCourses = serverAndCloudCourses;
 
     if (!supabaseActive && finalCourses.length > rawFbCourses.length && finalCourses.length > 0) {
       saveToCloud("courses", finalCourses).catch(() => {});

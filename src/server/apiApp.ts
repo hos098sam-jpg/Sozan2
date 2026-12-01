@@ -5167,8 +5167,8 @@ app.get("/api/supabase/public-config", (_req, res) => {
 // Admin-only endpoint to persist public Supabase URL & Anon Key on server for all devices
 app.post("/api/supabase/config", verifyCloudAuthToken, requireAdmin, async (req: AuthenticatedRequest, res) => {
   try {
-    const rawUrl = String(req.body?.url || "").trim().replace(/\/+$/, "");
-    const rawAnonKey = String(req.body?.anonKey || "").trim();
+    const rawUrl = normalizeSupabaseServerUrl(String(req.body?.url || ""));
+    const rawAnonKey = normalizeSupabaseServerKey(String(req.body?.anonKey || ""));
     if (!rawUrl || !rawAnonKey || rawAnonKey.length < 20) {
       return res.status(400).json({ error: "يرجى إدخال رابط مشروع Supabase والمفتاح العام (Anon Key) بشكل صحيح." });
     }

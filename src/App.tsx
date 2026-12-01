@@ -984,29 +984,29 @@ export default function App() {
     });
   };
 
-  const handleUpdateSettings = (newSettings: PlatformSettings) => {
+  const handleUpdateSettings = (newSettings: PlatformSettings, skipPersist = false) => {
     if (!isAdminUser) return;
     setPlatformSettings(newSettings);
-    savePlatformSettings(newSettings);
+    if (!skipPersist) savePlatformSettings(newSettings);
   };
 
-  const handleUpdateCourses = (newCourses: Course[]) => {
+  const handleUpdateCourses = (newCourses: Course[], skipPersist = false) => {
     setCourses(newCourses);
-    saveCourses(newCourses);
+    if (!skipPersist) saveCourses(newCourses);
     if (selectedCourse) {
       const updated = newCourses.find((c) => c.id === selectedCourse.id);
       if (updated) setSelectedCourse(updated);
     }
   };
 
-  const handleUpdateCompetitions = (newCompetitions: Competition[]) => {
+  const handleUpdateCompetitions = (newCompetitions: Competition[], skipPersist = false) => {
     setCompetitions(newCompetitions);
-    saveCompetitions(newCompetitions);
+    if (!skipPersist) saveCompetitions(newCompetitions);
   };
 
-  const handleUpdateStudents = (newStudents: User[]) => {
+  const handleUpdateStudents = (newStudents: User[], skipPersist = false) => {
     setStudents(newStudents);
-    saveUsers(newStudents);
+    if (!skipPersist) saveUsers(newStudents);
     if (currentUser) {
       const freshMe = newStudents.find((s) => s.id === currentUser.id || (s.phone && s.phone === currentUser.phone));
       if (freshMe) { setCurrentUser(freshMe); saveCurrentUser(freshMe); }
