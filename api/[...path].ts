@@ -1,10 +1,4 @@
-import { app, initFirebaseAdmin } from '../src/server/apiApp';
-
-try {
-  initFirebaseAdmin();
-} catch (e) {
-  console.warn('[Vercel Serverless] Firebase Admin initialization note:', e);
-}
+import { app } from '../src/server/apiApp';
 
 export default function handler(req: any, res: any) {
   try {

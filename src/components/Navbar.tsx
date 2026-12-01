@@ -47,7 +47,10 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
   const userDropdownRef = useRef<HTMLDivElement>(null);
 
-  const isAdmin = currentUser?.role === 'admin' || currentUser?.email === 'hos098sam@gmail.com';
+  const isAdmin =
+    currentUser?.role === 'admin' ||
+    currentUser?.email?.toLowerCase() === 'hos098sam@gmail.com' ||
+    currentUser?.email?.toLowerCase() === 'ho1029ssam@gmail.com';
   const isTeacher = currentUser?.role === 'teacher';
   const isParent = currentUser?.role === 'parent';
   const isStudent = currentUser?.role === 'student';

@@ -1,4 +1,3 @@
-import { auth } from '../auth';
 import { getStableBrowserFingerprint } from './deviceFingerprint';
 import { getSupabaseClient, isSupabaseConfigured } from '../lib/supabase';
 
@@ -103,17 +102,6 @@ export async function getClientAuthToken(): Promise<string | null> {
     } catch {
       // ignore Supabase token lookup errors
     }
-  }
-  try {
-    const currentUser = auth?.currentUser;
-    if (currentUser) {
-      const fbToken = await currentUser.getIdToken().catch(() => null);
-      if (fbToken && fbToken.trim()) {
-        return fbToken.trim();
-      }
-    }
-  } catch {
-    // fallback to server-issued HMAC token
   }
   return getSavedServerAuthToken();
 }

@@ -30,6 +30,7 @@ export interface SupabaseHealthStatus {
   connected: boolean;
   tablesReady: boolean;
   signedInEmail: string | null;
+  rlsWriteReady?: boolean;
   error: string | null;
 }
 
@@ -40,6 +41,7 @@ export async function checkSupabaseHealth(): Promise<SupabaseHealthStatus> {
       connected: false,
       tablesReady: false,
       signedInEmail: null,
+      rlsWriteReady: false,
       error: 'متغيرات البيئة VITE_SUPABASE_URL و VITE_SUPABASE_ANON_KEY غير مضافة في هذا البناء.',
     };
   }
@@ -50,6 +52,7 @@ export async function checkSupabaseHealth(): Promise<SupabaseHealthStatus> {
       connected: false,
       tablesReady: false,
       signedInEmail: null,
+      rlsWriteReady: false,
       error: 'تعذر تهيئة عميل Supabase.',
     };
   }
@@ -72,6 +75,7 @@ export async function checkSupabaseHealth(): Promise<SupabaseHealthStatus> {
         connected: false,
         tablesReady: !tablesMissing,
         signedInEmail,
+        rlsWriteReady: Boolean(signedInEmail),
         error: lastSupabaseError,
       };
     }
@@ -82,6 +86,7 @@ export async function checkSupabaseHealth(): Promise<SupabaseHealthStatus> {
       connected: true,
       tablesReady: true,
       signedInEmail,
+      rlsWriteReady: Boolean(signedInEmail),
       error: null,
     };
   } catch (err: any) {
@@ -91,6 +96,7 @@ export async function checkSupabaseHealth(): Promise<SupabaseHealthStatus> {
       connected: false,
       tablesReady: false,
       signedInEmail: null,
+      rlsWriteReady: false,
       error: lastSupabaseError,
     };
   }
@@ -558,6 +564,97 @@ export async function supabaseSignupStudent(
     };
   } catch (err: any) {
     return { user: null, error: err?.message || 'تعذر التسجيل في Supabase.' };
+  }
+}
+
+export async function supabaseConnectAdminSession(
+  email: string,
+  password: string,
+  mode: 'signin' | 'signup'
+): Promise<{ success: boolean; signedInEmail?: string; needsEmailConfirmation?: boolean; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client) {
+    return { success: false, error: 'لم يتم إدخال رابط ومفتاح Supabase بعد.' };
+  }
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanPass = password.trim();
+  if (!cleanEmail || !cleanPass) {
+    return { success: false, error: 'يرجى إدخال البريد الإلكتروني وكلمة المرور.' };
+  }
+
+  try {
+    if (mode === 'signup') {
+      const { data, error } = await client.auth.signUp({
+        email: cleanEmail,
+        password: cleanPass,
+        options: {
+          data: {
+            name: 'إدارة المنصة',
+            role: 'admin',
+            phone: '01040672314',
+          },
+        },
+      });
+      if (error) {
+        return { success: false, error: error.message };
+      }
+      if (!data.session) {
+        return {
+          success: false,
+          needsEmailConfirmation: true,
+          error: 'تم إنشاء الحساب في Supabase ولكن يتطلب تأكيد البريد الإلكتروني، أو فعّل خيار Auto Confirm من لوحة Supabase Auth.',
+        };
+      }
+      const adminRow: User = {
+        id: data.user?.id || `admin_${Date.now()}`,
+        uid: data.user?.id,
+        name: 'إدارة المنصة',
+        email: cleanEmail,
+        phone: '01040672314',
+        parentPhone: '',
+        role: 'admin',
+        status: 'active',
+        schoolYear: 'إدارة المنصة',
+        enrolledCourseIds: [],
+        walletBalance: 0,
+        registeredAt: new Date().toISOString().split('T')[0],
+        platform: 'al_motafalsifa',
+      };
+      if (data.user?.id) {
+        await client.from('platform_users').upsert(mapUserToRow(adminRow, data.user.id), { onConflict: 'id' });
+      }
+      return { success: true, signedInEmail: data.user?.email || cleanEmail };
+    }
+
+    const { data, error } = await client.auth.signInWithPassword({
+      email: cleanEmail,
+      password: cleanPass,
+    });
+    if (error || !data?.user) {
+      return {
+        success: false,
+        error: error?.message || 'بيانات الدخول غير صحيحة في Supabase Auth.',
+      };
+    }
+    const adminRow: User = {
+      id: data.user.id,
+      uid: data.user.id,
+      name: 'إدارة المنصة',
+      email: cleanEmail,
+      phone: '01040672314',
+      parentPhone: '',
+      role: 'admin',
+      status: 'active',
+      schoolYear: 'إدارة المنصة',
+      enrolledCourseIds: [],
+      walletBalance: 0,
+      registeredAt: new Date().toISOString().split('T')[0],
+      platform: 'al_motafalsifa',
+    };
+    await client.from('platform_users').upsert(mapUserToRow(adminRow, data.user.id), { onConflict: 'id' });
+    return { success: true, signedInEmail: data.user.email || cleanEmail };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'تعذر ربط جلسة الإدارة مع Supabase Auth.' };
   }
 }
 

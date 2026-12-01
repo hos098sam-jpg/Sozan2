@@ -15,9 +15,9 @@ import {
 } from 'lucide-react';
 import { SupportChatTicket, SupportChatMessage } from '../types';
 import { compressImageFile } from '../utils/imageUtils';
-import { db, auth } from '../auth';
-import { doc, onSnapshot, setDoc } from 'firebase/firestore';
 import { getClientAuthHeaders } from '../utils/authToken';
+import { isSupabaseConfigured, getSupabaseClient } from '../lib/supabase';
+import { loadStoreKeyFromSupabase, saveStoreKeyToSupabase } from '../lib/supabaseSync';
 
 export const AdminSupportChatTab: React.FC<{ adminName?: string }> = ({ adminName }) => {
   const [tickets, setTickets] = useState<SupportChatTicket[]>([]);
@@ -48,31 +48,48 @@ export const AdminSupportChatTab: React.FC<{ adminName?: string }> = ({ adminNam
 
   useEffect(() => {
     setIsLoading(true);
-    fetchTickets().finally(() => setIsLoading(false));
+    fetchTickets()
+      .then(async () => {
+        if (isSupabaseConfigured()) {
+          const cloudTickets = await loadStoreKeyFromSupabase<SupportChatTicket[]>('support_chats');
+          if (Array.isArray(cloudTickets) && cloudTickets.length > 0) {
+            const sorted = [...cloudTickets].sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+            setTickets((prev) => (prev.length === 0 ? sorted : prev));
+          }
+        }
+      })
+      .finally(() => setIsLoading(false));
+
     const timer = setInterval(fetchTickets, 3500);
 
-    let unsub: (() => void) | null = null;
-    if (auth.currentUser) {
-      try {
-        const docRef = doc(db, 'al_motafalsifa_data', 'support_chats');
-        unsub = onSnapshot(
-          docRef,
-          (snap) => {
-            if (!snap.exists()) return;
-            const cloudTickets: SupportChatTicket[] = snap.data()?.data || [];
-            if (Array.isArray(cloudTickets) && cloudTickets.length > 0) {
-              const sorted = [...cloudTickets].sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
-              setTickets(sorted);
+    let sbChannel: any = null;
+    if (isSupabaseConfigured()) {
+      const client = getSupabaseClient();
+      if (client) {
+        sbChannel = client
+          .channel('support-chats-admin')
+          .on(
+            'postgres_changes',
+            { event: '*', schema: 'public', table: 'platform_store', filter: 'key=eq.support_chats' },
+            (payload: any) => {
+              const cloudTickets: SupportChatTicket[] = payload?.new?.data || [];
+              if (Array.isArray(cloudTickets) && cloudTickets.length > 0) {
+                const sorted = [...cloudTickets].sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
+                setTickets(sorted);
+              }
             }
-          },
-          () => {}
-        );
-      } catch {}
+          )
+          .subscribe();
+      }
     }
 
     return () => {
       clearInterval(timer);
-      if (unsub) unsub();
+      if (sbChannel) {
+        try {
+          getSupabaseClient()?.removeChannel(sbChannel);
+        } catch {}
+      }
     };
   }, []);
 
@@ -94,9 +111,9 @@ export const AdminSupportChatTab: React.FC<{ adminName?: string }> = ({ adminNam
   }, [selectedTicketId, selectedTicket?.messages?.length]);
 
   const syncListToCloud = async (updatedList: SupportChatTicket[]) => {
+    if (!isSupabaseConfigured()) return;
     try {
-      const docRef = doc(db, 'al_motafalsifa_data', 'support_chats');
-      await setDoc(docRef, { data: updatedList, updatedAt: new Date().toISOString() }, { merge: true });
+      await saveStoreKeyToSupabase('support_chats', updatedList);
     } catch {}
   };
 

@@ -24,7 +24,7 @@ import { getIdTokenFromAuth } from '../auth';
 import { createClientVideoTicket } from '../utils/mediaUtils';
 
 export interface VideoPlayerProps {
-  /** Unique ID of the video in Firestore or lesson */
+  /** Unique ID of the video in cloud or lesson */
   videoId: string;
   /** Title of the video or lesson */
   title?: string;

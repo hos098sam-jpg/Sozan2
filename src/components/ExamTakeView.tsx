@@ -26,9 +26,9 @@ import {
 import confetti from 'canvas-confetti';
 import { CourseExam, ExamQuestion, StudentExamSubmission, EssayGradingResult, User } from '../types';
 import { getSavedSubmissions, saveSubmissions } from '../data/initialData';
-import { db } from '../auth';
 import { getClientAuthHeaders } from '../utils/authToken';
-import { doc, setDoc } from 'firebase/firestore';
+import { isSupabaseConfigured } from '../lib/supabase';
+import { saveSubmissionsToSupabase } from '../lib/supabaseSync';
 import { compressImageFile } from '../utils/imageUtils';
 import { formatDetailedExamDuration, formatDetailedSubmissionDate } from '../utils/studentStats';
 import { CertificateModal } from './CertificateModal';
@@ -523,7 +523,7 @@ export const ExamTakeView: React.FC<ExamTakeViewProps> = ({
       } catch {}
     }
 
-    // Immediately update UI & local submissions BEFORE any background Firestore calls
+    // Immediately update UI & local submissions BEFORE any background cloud calls
     const currentSubs = getSavedSubmissions();
     const finalId = finalSubmission.submissionId || (finalSubmission as any).id;
     saveSubmissions([
@@ -563,21 +563,15 @@ export const ExamTakeView: React.FC<ExamTakeViewProps> = ({
       });
     }
 
-    // Persist to client Firestore in the background (non-blocking, create-only, no merge)
+    // Persist to Supabase in the background (non-blocking)
     try {
-      if (currentUser?.id && finalId && finalSubmission.status !== 'pending_sync') {
-        const cleanPayload = JSON.parse(
-          JSON.stringify({
-            ...finalSubmission,
-            updatedAt: new Date().toISOString(),
-          })
-        );
-        setDoc(doc(db, 'submissions', finalId), cleanPayload).catch((fsErr) =>
-          console.warn('Client Firestore submission write notice:', fsErr)
+      if (isSupabaseConfigured() && currentUser?.id && finalId && finalSubmission.status !== 'pending_sync') {
+        saveSubmissionsToSupabase([finalSubmission]).catch((sbErr) =>
+          console.warn('Supabase submission write notice:', sbErr)
         );
       }
-    } catch (fsErr) {
-      console.warn('Client Firestore submission write notice:', fsErr);
+    } catch (sbErr) {
+      console.warn('Supabase submission write notice:', sbErr);
     } finally {
       setIsSubmitting(false);
     }
@@ -646,9 +640,9 @@ export const ExamTakeView: React.FC<ExamTakeViewProps> = ({
             status: syncedSub.status,
           });
 
-          // Sync to Firestore
-          if (syncedSub.submissionId) {
-            setDoc(doc(db, 'submissions', syncedSub.submissionId), syncedSub).catch(() => {});
+          // Sync to Supabase
+          if (isSupabaseConfigured() && syncedSub.submissionId) {
+            saveSubmissionsToSupabase([syncedSub]).catch(() => {});
           }
         }
       } else {

@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import { getSafeFirestore } from "./apiApp";
+// Local server disk persistence (ordersStore)
 import { validateCoupon, unlockCourseForStudent } from "./fawaterakService";
 import type { WalletOrder } from "../types";
 
@@ -365,23 +365,6 @@ export async function createStudentWalletOrder(params: CreateOrderParams) {
     ordersStore.set(orderId, completedOrder);
     saveOrdersToDisk();
 
-    // Save to Firestore
-    const safeDb = getSafeFirestore();
-    if (safeDb) {
-      try {
-        await safeDb.collection("orders").doc(orderId).set(completedOrder, { merge: true });
-        await safeDb.collection("processed_transactions").doc(effectiveTrxId).set({
-          transactionId: effectiveTrxId,
-          orderId,
-          amount: matchedSms.amount,
-          senderPhone: cleanSenderPhone,
-          processedAt: nowIso,
-        }, { merge: true });
-      } catch (e) {
-        console.warn("Firestore order sync warning:", e);
-      }
-    }
-
     // Unlock course(s) for student
     const idsToUnlock = Array.isArray(bundleCourseIds) && bundleCourseIds.length > 0 ? bundleCourseIds : [courseId];
     for (const cid of idsToUnlock) {
@@ -434,16 +417,6 @@ export async function createStudentWalletOrder(params: CreateOrderParams) {
 
   ordersStore.set(orderId, pendingOrder);
   saveOrdersToDisk();
-
-  // Sync with Firestore
-  const safeDb = getSafeFirestore();
-  if (safeDb) {
-    try {
-      await safeDb.collection("orders").doc(orderId).set(pendingOrder, { merge: true });
-    } catch (e) {
-      console.warn("Firestore pending order save skipped:", e);
-    }
-  }
 
   return {
     success: true,
@@ -555,25 +528,6 @@ export async function processIncomingSmsWebhook(payload: HandleSmsWebhookParams)
     };
   }
 
-  // Check Firestore for transaction ID
-  const safeDb = getSafeFirestore();
-  if (safeDb) {
-    try {
-      const existingTrxDoc = await safeDb.collection("processed_transactions").doc(transactionId).get();
-      if (existingTrxDoc.exists) {
-        usedTransactionIds.add(transactionId);
-        return {
-          status: 400,
-          success: false,
-          error: "Transaction ID already processed in database",
-          transactionId,
-        };
-      }
-    } catch (e) {
-      console.warn("Firestore transaction check skipped:", e);
-    }
-  }
-
   // 4. Find Pending Order matching: (senderPhone + amount) OR (transactionId)
   let matchedOrder: WalletOrder | null = null;
 
@@ -591,28 +545,6 @@ export async function processIncomingSmsWebhook(payload: HandleSmsWebhookParams)
     }
   }
 
-  // Search Firestore if not found in memory
-  if (!matchedOrder && safeDb) {
-    try {
-      const snap = await safeDb
-        .collection("orders")
-        .where("status", "==", "Pending")
-        .where("senderPhone", "==", senderPhone)
-        .limit(5)
-        .get();
-
-      for (const doc of snap.docs) {
-        const oData = doc.data() as WalletOrder;
-        if (Math.abs(oData.finalAmount - amount) < 0.5) {
-          matchedOrder = oData;
-          break;
-        }
-      }
-    } catch (e) {
-      console.warn("Firestore pending orders lookup skipped:", e);
-    }
-  }
-
   // 5. If matched: Activate and complete order
   const nowIso = new Date().toISOString();
   if (matchedOrder) {
@@ -624,22 +556,7 @@ export async function processIncomingSmsWebhook(payload: HandleSmsWebhookParams)
     matchedOrder.paidAt = nowIso;
 
     ordersStore.set(matchedOrder.id, matchedOrder);
-
-    // Save to Firestore
-    if (safeDb) {
-      try {
-        await safeDb.collection("orders").doc(matchedOrder.id).set(matchedOrder, { merge: true });
-        await safeDb.collection("processed_transactions").doc(transactionId).set({
-          transactionId,
-          orderId: matchedOrder.id,
-          amount,
-          senderPhone,
-          processedAt: nowIso,
-        }, { merge: true });
-      } catch (fsErr) {
-        console.warn("Firestore order update error:", fsErr);
-      }
-    }
+    saveOrdersToDisk();
 
     // Unlock course for student
     await unlockCourseForStudent({
@@ -702,17 +619,7 @@ export async function processIncomingSmsWebhook(payload: HandleSmsWebhookParams)
 // ============================================================================
 
 export async function adminApproveWalletOrder(orderId: string) {
-  let order = ordersStore.get(orderId);
-  const safeDb = getSafeFirestore();
-
-  if (!order && safeDb) {
-    try {
-      const doc = await safeDb.collection("orders").doc(orderId).get();
-      if (doc.exists) {
-        order = doc.data() as WalletOrder;
-      }
-    } catch {}
-  }
+  const order = ordersStore.get(orderId);
 
   if (!order) {
     throw new Error("لم يتم العثور على الطلب المطلوب.");
@@ -725,12 +632,6 @@ export async function adminApproveWalletOrder(orderId: string) {
 
   ordersStore.set(orderId, order);
   saveOrdersToDisk();
-
-  if (safeDb) {
-    try {
-      await safeDb.collection("orders").doc(orderId).set(order, { merge: true });
-    } catch {}
-  }
 
   const idsToUnlock =
     Array.isArray(order.bundleCourseIds) && order.bundleCourseIds.length > 0
@@ -754,17 +655,7 @@ export async function adminApproveWalletOrder(orderId: string) {
 }
 
 export async function adminRejectWalletOrder(orderId: string, reason?: string) {
-  let order = ordersStore.get(orderId);
-  const safeDb = getSafeFirestore();
-
-  if (!order && safeDb) {
-    try {
-      const doc = await safeDb.collection("orders").doc(orderId).get();
-      if (doc.exists) {
-        order = doc.data() as WalletOrder;
-      }
-    } catch {}
-  }
+  const order = ordersStore.get(orderId);
 
   if (!order) {
     throw new Error("لم يتم العثور على الطلب المطلوب.");
@@ -775,12 +666,6 @@ export async function adminRejectWalletOrder(orderId: string, reason?: string) {
 
   ordersStore.set(orderId, order);
   saveOrdersToDisk();
-
-  if (safeDb) {
-    try {
-      await safeDb.collection("orders").doc(orderId).set(order, { merge: true });
-    } catch {}
-  }
 
   return { success: true, order };
 }

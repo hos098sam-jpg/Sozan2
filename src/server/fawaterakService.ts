@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import axios from "axios";
-import { getSafeFirestore, unwrapFirestoreValue } from "./apiApp";
+// Local server persistence engine (Supabase-backed client sync)
 import type { Coupon, FawaterakInvoice } from "../types";
 
 // ============================================================================
@@ -37,7 +37,7 @@ export const FAWATERAK_CONFIG = {
 };
 
 // ============================================================================
-// 2. IN-MEMORY STORES (Coupons & Invoices Cache with Firestore sync)
+// 2. IN-MEMORY STORES (Coupons & Invoices Cache)
 // ============================================================================
 
 const initialCoupons: Coupon[] = [
@@ -453,7 +453,7 @@ export async function createFawaterakInvoice(params: CreateInvoiceParams) {
     fawaterakUrl = `${baseUrl}/?fawaterak_checkout=1&invoiceId=${tempInvoiceId}&courseId=${encodeURIComponent(courseId)}&amount=${finalAmount}`;
   }
 
-  // Store invoice in memory and firestore
+  // Store invoice in memory
   const invoiceRecord: FawaterakInvoice = {
     id: tempInvoiceId,
     invoiceId: remoteInvoiceId,
@@ -485,16 +485,6 @@ export async function createFawaterakInvoice(params: CreateInvoiceParams) {
   invoicesStore.set(tempInvoiceId, invoiceRecord);
   if (remoteInvoiceId && remoteInvoiceId !== tempInvoiceId) {
     invoicesStore.set(String(remoteInvoiceId), invoiceRecord);
-  }
-
-  // Sync to Firestore if available
-  const safeDb = getSafeFirestore();
-  if (safeDb) {
-    try {
-      await safeDb.collection("fawaterak_invoices").doc(tempInvoiceId).set(invoiceRecord, { merge: true });
-    } catch (fsErr) {
-      console.warn("Firestore invoice save skipped:", fsErr);
-    }
   }
 
   return {
@@ -601,10 +591,9 @@ export async function unlockCourseForStudent(params: UnlockCourseParams) {
 
   console.log(`[Enrollment] Unlocking course ${courseId} for student ${studentId} (${studentName}) via invoice ${invoiceId}`);
 
-  const safeDb = getSafeFirestore();
   const timestamp = new Date().toISOString();
 
-  // 0. Always persist enrollment to local server disk users.json & Firestore REST shards
+  // Always persist enrollment to local server disk users.json
   try {
     const usersPath = path.join(process.cwd(), "data", "users.json");
     if (fs.existsSync(usersPath)) {
@@ -635,92 +624,6 @@ export async function unlockCourseForStudent(params: UnlockCourseParams) {
     }
   } catch (diskErr) {
     console.warn("Disk users enrollment sync notice:", diskErr);
-  }
-
-  // 1. Update User document in Firestore
-  if (safeDb && studentId) {
-    try {
-      const userRef = safeDb.collection("users").doc(studentId);
-      const userDoc = await userRef.get();
-      if (userDoc.exists) {
-        const userData = userDoc.data() || {};
-        const prevEnrolled: string[] = Array.isArray(userData.enrolledCourseIds)
-          ? userData.enrolledCourseIds
-          : [];
-        if (!prevEnrolled.includes(courseId)) {
-          await userRef.update({
-            enrolledCourseIds: [...prevEnrolled, courseId],
-            updatedAt: timestamp,
-          });
-        }
-      }
-    } catch (err: any) {
-      console.warn("User enrolledCourseIds Firestore update error:", err?.message || err);
-    }
-
-    // 2. Add record in 'enrollments' collection
-    try {
-      const enrollmentId = `enr_${studentId}_${courseId}`;
-      await safeDb.collection("enrollments").doc(enrollmentId).set(
-        {
-          studentId,
-          studentName,
-          studentPhone,
-          courseId,
-          courseTitle,
-          amount,
-          paymentMethod,
-          invoiceId: String(invoiceId),
-          status: "active",
-          enrolledAt: timestamp,
-        },
-        { merge: true }
-      );
-    } catch (err: any) {
-      console.warn("Enrollment record Firestore save error:", err?.message || err);
-    }
-
-    // 3. Add an access code record in 'accessCodes' for accounting
-    try {
-      const accessCodeId = `FAW-${invoiceId}`;
-      await safeDb.collection("accessCodes").doc(accessCodeId).set(
-        {
-          id: accessCodeId,
-          code: accessCodeId,
-          courseId,
-          isUsed: true,
-          usedBy: studentId,
-          usedByName: studentName,
-          usedAt: timestamp,
-          createdAt: timestamp,
-          type: "fawaterak_online",
-          price: amount,
-        },
-        { merge: true }
-      );
-    } catch (err: any) {
-      console.warn("Access code save error:", err?.message || err);
-    }
-
-    // 4. Send in-app notification to the student
-    try {
-      const notifId = `notif_faw_${Date.now()}`;
-      await safeDb.collection("notifications").doc(notifId).set(
-        {
-          id: notifId,
-          targetUid: studentId,
-          title: "🎉 تم تفعيل الكورس بنجاح!",
-          content: `تهانينا! تم تأكيد اشتراكك في كورس (${courseTitle}) بنجاح. يمكنك الآن مشاهدة الفيديوهات وتحميل المذكرات وخوض الامتحانات.`,
-          type: "academic",
-          createdAt: timestamp,
-          isRead: false,
-          senderName: "إدارة المنصة",
-        },
-        { merge: true }
-      );
-    } catch (err: any) {
-      console.warn("Notification save error:", err?.message || err);
-    }
   }
 
   return {

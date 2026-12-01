@@ -45,7 +45,7 @@ export function playNotificationSound(): void {
 }
 
 /**
- * Sends a notification from Admin, saves it to Firebase Firestore and local cache,
+ * Sends a notification from Admin, saves it to Supabase / cloud storage and local cache,
  * broadcasts it to all connected users in realtime, and triggers device Web Notification.
  */
 export async function broadcastNotification(
@@ -74,7 +74,7 @@ export async function broadcastNotification(
   const current = getSavedNotifications();
   const updated = [newNotif, ...current.filter((n) => n.id !== newNotif.id)];
   
-  // Persists to Firebase Firestore + localStorage + dispatches event
+  // Persists to Supabase / cloud + localStorage + dispatches event
   saveNotifications(updated);
 
   // Play auditory feedback
@@ -101,7 +101,7 @@ export async function broadcastNotification(
 }
 
 /**
- * Deletes a single notification by id from Firebase Firestore, server disk & local storage
+ * Deletes a single notification by id from Supabase / cloud storage, server disk & local storage
  */
 export function deleteNotification(id: string): void {
   addDeletedNotificationId(id);
@@ -116,7 +116,7 @@ export function deleteNotification(id: string): void {
 }
 
 /**
- * Clears all notifications from Firebase Firestore, server disk & local storage
+ * Clears all notifications from Supabase / cloud storage, server disk & local storage
  */
 export function clearAllNotifications(): void {
   const current = getSavedNotifications();

@@ -32,16 +32,9 @@ import { User, SchoolYearGrade } from '../types';
 import { getSavedUsers, saveUsers, saveCurrentUser } from '../data/initialData';
 const motafalsifaLogo = '/logo.png';
 import {
-  loginWithEmail,
-  signupWithEmail,
   getFriendlyAuthErrorMessage,
-  fetchUserProfile,
-  getIdToken,
-  auth,
-  db
 } from '../auth';
-import { doc, setDoc } from 'firebase/firestore';
-import { getClientAuthHeaders, saveServerAuthToken, saveSessionToken } from '../utils/authToken';
+import { getClientAuthToken, saveServerAuthToken, saveSessionToken } from '../utils/authToken';
 import { getDeviceInfoPayload } from '../utils/deviceFingerprint';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { supabaseLoginWithIdentifier, supabaseSignupStudent } from '../lib/supabaseSync';
@@ -170,7 +163,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
 
-  // Submit Login using Server Verification + Firebase Authentication (Email/Password)
+  // Submit Login using Server Verification + Supabase Authentication
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -198,11 +191,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       const cleanDigits = cleanInput.replace(/\D/g, "");
       const isSupervisorInput =
         targetEmail === "hos098sam@gmail.com" ||
+        targetEmail === "ho1029ssam@gmail.com" ||
         cleanDigits === "01040672314" ||
         cleanInput === "+201040672314";
 
       if (isSupervisorInput) {
-        targetEmail = "hos098sam@gmail.com";
+        targetEmail = targetEmail === "hos098sam@gmail.com" || targetEmail === "ho1029ssam@gmail.com"
+          ? targetEmail
+          : "ho1029ssam@gmail.com";
       } else if (!targetEmail.includes("@")) {
         if (cleanDigits.length >= 10) {
           targetEmail = `${cleanDigits}@al-motafalsifa.edu`;
@@ -214,6 +210,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       }
 
       // 2. Express backend authoritative verification (returns verified HMAC token + UUID current_session_token + user profile)
+      let serverErrMsg: string | null = null;
       try {
         const sRes = await fetch("/api/auth/login", {
           method: "POST",
@@ -241,11 +238,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   ? crypto.randomUUID()
                   : `sess_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`);
               saveSessionToken(sid);
-              const fbCandidateEmail = sData.user.email || targetEmail;
+              const sbCandidateEmail = sData.user.email || targetEmail;
               if (isSupabaseConfigured()) {
-                supabaseLoginWithIdentifier(fbCandidateEmail || cleanInput, cleanPass).catch(() => {});
-              } else {
-                loginWithEmail(fbCandidateEmail, cleanPass).catch(() => {});
+                supabaseLoginWithIdentifier(sbCandidateEmail || cleanInput, cleanPass).catch(() => {});
               }
               const authedUser: User = {
                 ...sData.user,
@@ -258,16 +253,24 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               onClose();
               return;
             }
-          } else if (sRes.status === 403 || sRes.status === 401) {
+          } else if (sRes.status === 403) {
             const sErr = await sRes.json().catch(() => ({}));
-            setError(sErr.error || "بيانات الدخول غير صحيحة.");
+            setError(sErr.error || "غير مصرح بتسجيل الدخول من هذا الجهاز.");
             setIsSubmitting(false);
             return;
+          } else if (sRes.status === 401 || sRes.status === 404) {
+            const sErr = await sRes.json().catch(() => ({}));
+            serverErrMsg = sErr.error || "بيانات الدخول غير صحيحة.";
+            if (!isSupabaseConfigured()) {
+              setError(serverErrMsg);
+              setIsSubmitting(false);
+              return;
+            }
           }
         }
       } catch {}
 
-      // 2b. Supabase Authentication (works across static Cloudflare Pages & AI Studio)
+      // 2b. Supabase Authentication (works across static deployments & cloud-only accounts)
       if (isSupabaseConfigured()) {
         try {
           const sbRes = await supabaseLoginWithIdentifier(cleanInput, cleanPass);
@@ -291,103 +294,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         } catch {}
       }
 
-      // 3. Authoritative Firebase Authentication Fallback
-      const fbUser = await loginWithEmail(targetEmail, cleanPass);
-      const userProfile = await fetchUserProfile(fbUser.uid);
-      const lowerFbEmail = (fbUser.email || targetEmail || "").toLowerCase();
-      const isSupervisor = lowerFbEmail === "hos098sam@gmail.com";
-      const isOwnerTeacher = lowerFbEmail === "almtflsft@gmail.com";
-
-      const authenticatedUser: User = userProfile
-        ? {
-            ...userProfile,
-            role: isSupervisor ? "admin" : isOwnerTeacher ? "teacher" : userProfile.role,
-            name: isOwnerTeacher && (!userProfile.name || userProfile.name === "طالب منصة المتفلسفة")
-              ? "أ/ سوزان كريم فهمي"
-              : userProfile.name,
-            status: userProfile.status || "active",
-            emailVerified: fbUser.emailVerified,
-          }
-        : {
-            id: fbUser.uid,
-            name: isSupervisor
-              ? "إدارة المنصة"
-              : isOwnerTeacher
-              ? "أ/ سوزان كريم فهمي"
-              : fbUser.displayName || "طالب منصة المتفلسفة",
-            email: fbUser.email || targetEmail,
-            phone: isSupervisor ? "01040672314" : isOwnerTeacher ? "" : cleanDigits,
-            parentPhone: "",
-            schoolYear: isSupervisor ? "الدعم الفني للمنصة" : "الصف الأول الثانوي",
-            ...(isOwnerTeacher ? { subject: "الفلسفة والمنطق" } : {}),
-            role: isSupervisor ? "admin" : isOwnerTeacher ? "teacher" : "student",
-            status: "active",
-            registeredAt: new Date().toISOString().split("T")[0],
-            enrolledCourseIds: [],
-            examResults: {},
-            emailVerified: fbUser.emailVerified,
-          };
-
-      let deviceSessionId =
-        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-          ? crypto.randomUUID()
-          : "sess_" + Date.now() + "_" + Math.random().toString(36).substring(2, 10);
-      try {
-        const regHeaders = await getClientAuthHeaders({ "Content-Type": "application/json" });
-        const regRes = await fetch("/api/auth/register-session", {
-          method: "POST",
-          headers: regHeaders,
-          body: JSON.stringify({
-            userId: authenticatedUser.id,
-            phone: authenticatedUser.phone || "",
-            current_session_token: deviceSessionId,
-            activeSessionId: deviceSessionId,
-            deviceId: deviceInfo.deviceId,
-            deviceName: deviceInfo.deviceName,
-            deviceFingerprint: deviceInfo.fingerprintHash,
-          }),
-        });
-        const rType = regRes.headers.get("content-type") || "";
-        if (rType.includes("application/json") && !regRes.ok && regRes.status === 403) {
-          const regErr = await regRes.json().catch(() => ({}));
-          setError(regErr.error || "عذراً، لقد استنفذت الحد المسموح به لتغيير الجهاز (مرتان شهرياً كحد أقصى).");
-          setIsSubmitting(false);
-          return;
-        }
-        if (regRes.ok) {
-          const regJson = await regRes.json().catch(() => null);
-          if (regJson?.current_session_token) {
-            deviceSessionId = regJson.current_session_token;
-          }
-        }
-      } catch {}
-
-      saveSessionToken(deviceSessionId);
-
-      try {
-        await setDoc(
-          doc(db, "users", authenticatedUser.id),
-          {
-            current_session_token: deviceSessionId,
-            activeSessionId: deviceSessionId,
-            device_fingerprint: deviceInfo.fingerprintHash || null,
-            currentDeviceId: deviceInfo.deviceId || null,
-            currentDeviceName: deviceInfo.deviceName || null,
-            lastLoginAt: new Date().toISOString(),
-          },
-          { merge: true }
-        );
-      } catch {}
-
-      authenticatedUser.current_session_token = deviceSessionId;
-      authenticatedUser.activeSessionId = deviceSessionId;
-      authenticatedUser.device_fingerprint = deviceInfo.fingerprintHash || undefined;
-      authenticatedUser.currentDeviceId = deviceInfo.deviceId;
-      authenticatedUser.currentDeviceName = deviceInfo.deviceName;
-      onAuthSuccess(authenticatedUser);
-      onClose();
+      // 3. No matching account found on Express server or Supabase Auth
+      setError(serverErrMsg || 'بيانات الدخول غير صحيحة. يرجى التأكد من رقم الهاتف وكلمة المرور أو إنشاء حساب جديد.');
     } catch (err: any) {
-      setError(getFriendlyAuthErrorMessage(err?.code || ""));
+      setError(getFriendlyAuthErrorMessage(err?.code || ''));
     } finally {
       setIsSubmitting(false);
     }
@@ -571,7 +481,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setSignupStep(3);
   };
 
-  // Final Submit on Step 3 using Firebase Authentication & Firestore
+  // Final Submit on Step 3 using Supabase Authentication & Express Server DB
   const handleFinalSignupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -648,7 +558,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     try {
       let profile: User | null = null;
-      let fbToken: string | null = null;
       if (isSupabaseConfigured()) {
         const sbRes = await supabaseSignupStudent(generatedEmail, cleanPass, profileData);
         if (sbRes.error) {
@@ -657,19 +566,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           return;
         }
         profile = sbRes.user;
-      } else {
-        try {
-          const res = await signupWithEmail(generatedEmail, cleanPass, profileData);
-          profile = res.profile;
-          fbToken = await getIdToken().catch(() => null);
-        } catch (fbErr: any) {
-          if (fbErr?.code === "auth/email-already-in-use") {
-            setError("رقم الهاتف هذا مسجل بالفعل في المنصة بحساب آخر. يرجى تسجيل الدخول مباشرة.");
-            setIsSubmitting(false);
-            return;
-          }
-        }
       }
+
+      const cloudToken = await getClientAuthToken().catch(() => null);
 
       // Sync to Express Server DB (hashes password with scrypt + returns HMAC auth token + UUID current_session_token)
       let serverUser: User | null = null;
@@ -678,7 +577,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            ...(fbToken ? { Authorization: `Bearer ${fbToken}` } : {}),
+            ...(cloudToken ? { Authorization: `Bearer ${cloudToken}` } : {}),
           },
           body: JSON.stringify({
             ...profileData,
@@ -687,7 +586,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             deviceId: deviceInfo.deviceId,
             deviceName: deviceInfo.deviceName,
             deviceFingerprint: deviceInfo.fingerprintHash,
-            syncFromFirebaseAuth: Boolean(fbToken),
           }),
         });
         const sData = await sRes.json().catch(() => ({}));
@@ -710,22 +608,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setError("تعذر إنشاء الحساب، يرجى المحاولة مجدداً.");
         setIsSubmitting(false);
         return;
-      }
-
-      if (profile?.id) {
-        try {
-          await setDoc(
-            doc(db, "users", profile.id),
-            {
-              current_session_token: deviceSessionId,
-              activeSessionId: deviceSessionId,
-              device_fingerprint: deviceInfo.fingerprintHash || null,
-              currentDeviceId: deviceInfo.deviceId || null,
-              currentDeviceName: deviceInfo.deviceName || null,
-            },
-            { merge: true }
-          );
-        } catch {}
       }
 
       const currentUsers = getSavedUsers();

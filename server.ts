@@ -2,7 +2,7 @@ import "dotenv/config";
 import path from "path";
 import fs from "fs";
 import express from "express";
-import { app, initFirebaseAdmin, initActiveUserSessions, attachSessionWebSocketServer } from "./src/server/apiApp";
+import { app, initActiveUserSessions, attachSessionWebSocketServer } from "./src/server/apiApp";
 
 function getArg(flag: string): string | undefined {
   const idx = process.argv.indexOf(flag);
@@ -24,8 +24,7 @@ process.on("unhandledRejection", (reason: any) => {
   console.warn("[Server UnhandledRejection Guard]:", reason?.message || reason);
 });
 
-// Ensure admin & active session cache initialized on launch
-initFirebaseAdmin();
+// Ensure active session cache initialized on launch
 initActiveUserSessions();
 
 async function startServer() {

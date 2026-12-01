@@ -20,9 +20,8 @@ import {
   Moon
 } from 'lucide-react';
 import { User, AppView } from '../types';
-import { loginWithEmail } from '../auth';
 import { getSavedUsers, saveCurrentUser } from '../data/initialData';
-import { getClientAuthHeaders, saveServerAuthToken, saveSessionToken } from '../utils/authToken';
+import { saveServerAuthToken, saveSessionToken } from '../utils/authToken';
 import { getDeviceInfoPayload } from '../utils/deviceFingerprint';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { supabaseLoginWithIdentifier } from '../lib/supabaseSync';
@@ -79,6 +78,66 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [isForgotMode, setIsForgotMode] = useState(false);
   const [forgotPhone, setForgotPhone] = useState('');
 
+  // First-run admin bootstrap state (only available when no admin password is set on server yet)
+  const [needsAdminBootstrap, setNeedsAdminBootstrap] = useState(false);
+  const [isBootstrapMode, setIsBootstrapMode] = useState(false);
+  const [bootstrapEmail, setBootstrapEmail] = useState('ho1029ssam@gmail.com');
+  const [bootstrapPassword, setBootstrapPassword] = useState('');
+  const [bootstrapConfirm, setBootstrapConfirm] = useState('');
+
+  React.useEffect(() => {
+    fetch('/api/auth/admin-bootstrap-status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && d.needsBootstrap) {
+          setNeedsAdminBootstrap(true);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleAdminBootstrap = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSuccessMsg(null);
+    if (bootstrapPassword.trim().length < 8) {
+      setError('يجب أن تكون كلمة مرور المشرف العام 8 أحرف على الأقل.');
+      return;
+    }
+    if (bootstrapPassword.trim() !== bootstrapConfirm.trim()) {
+      setError('كلمتا المرور غير متطابقتين.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetch('/api/auth/bootstrap-admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: bootstrapEmail.trim().toLowerCase(),
+          password: bootstrapPassword.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.user) {
+        setError(data?.error || 'تعذر إتمام تهيئة كلمة مرور الإدارة.');
+        return;
+      }
+      if (data.token) saveServerAuthToken(data.token);
+      if (data.current_session_token || data.sessionId) {
+        saveSessionToken(data.current_session_token || data.sessionId);
+      }
+      setNeedsAdminBootstrap(false);
+      setIsBootstrapMode(false);
+      saveCurrentUser(data.user as User);
+      onAuthSuccess(data.user as User);
+    } catch (err: any) {
+      setError(err?.message || 'حدث خطأ أثناء الاتصال بالخادم.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   // Primary Login Handler
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -121,6 +180,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       }));
 
       // 2. Central Server Login Verification (handles Supervisor/Admin, Teachers, Assistants, and Students with UUID current_session_token)
+      let serverErrMsg: string | null = null;
       try {
         const sRes = await fetch('/api/auth/login', {
           method: 'POST',
@@ -155,12 +215,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 : {}),
               ...(deviceInfo.fingerprintHash ? { device_fingerprint: deviceInfo.fingerprintHash } : {}),
             };
-            // Also sign in Firebase Auth & Supabase Auth quietly when possible so cloud RLS & listeners stay active
-            const fbSyncEmail = isSupervisor ? 'hos098sam@gmail.com' : (sData.user.email || '');
+            // Also sign in Supabase Auth quietly when configured so cloud RLS & listeners stay active
+            const sbSyncEmail = isSupervisor
+              ? (sData.user.email || (isEmail ? cleanIdentifier.toLowerCase() : 'ho1029ssam@gmail.com'))
+              : (sData.user.email || '');
             if (isSupabaseConfigured()) {
-              supabaseLoginWithIdentifier(fbSyncEmail || cleanIdentifier, cleanPass).catch(() => {});
-            } else if (fbSyncEmail) {
-              loginWithEmail(fbSyncEmail, cleanPass).catch(() => {});
+              supabaseLoginWithIdentifier(sbSyncEmail || cleanIdentifier, cleanPass).catch(() => {});
             }
             saveCurrentUser(authedUser);
             onAuthSuccess(authedUser);
@@ -170,16 +230,22 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           const errData = await sRes.json().catch(() => ({}));
           setError(errData?.error || 'عذراً، لقد استنفذت الحد المسموح به لتغيير الجهاز (مرتان شهرياً كحد أقصى لمنع مشاركة الحساب).');
           return;
-        } else if (sRes && sRes.status === 401) {
+        } else if (sRes && (sRes.status === 401 || sRes.status === 404)) {
           const errData = await sRes.json().catch(() => ({}));
-          setError(errData?.error || 'كلمة المرور غير صحيحة. يرجى التأكد من كلمة المرور أو استعادتها.');
-          return;
+          if (errData?.needsBootstrap) {
+            setNeedsAdminBootstrap(true);
+          }
+          serverErrMsg = errData?.error || null;
+          if (!isSupabaseConfigured()) {
+            setError(serverErrMsg || (sRes.status === 401 ? 'كلمة المرور غير صحيحة. يرجى التأكد من كلمة المرور أو استعادتها.' : 'رقم الهاتف هذا غير مسجل في المنصة.'));
+            return;
+          }
         }
       } catch (netErr) {
         console.warn('Direct server login network notice:', netErr);
       }
 
-      // 2b. Supabase Authentication (authoritative cloud login for static deployments like sozan.pages.dev)
+      // 2b. Supabase Authentication (authoritative cloud login & fallback when server has no local password)
       if (isSupabaseConfigured()) {
         try {
           const sbRes = await supabaseLoginWithIdentifier(cleanIdentifier, cleanPass);
@@ -203,89 +269,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         } catch {}
       }
 
-      // 3. Fallback for accounts registered via Firebase Auth (Al-Motafalsifa only — isolated from Qalb Al-Elm)
-      const candidateFbEmails = isSupervisor
-        ? ['hos098sam@gmail.com']
-        : isEmail
-        ? [cleanIdentifier.toLowerCase()]
-        : cleanDigits.length >= 10
-        ? [`${cleanDigits}@al-motafalsifa.edu`]
-        : [];
-      for (const targetFbEmail of candidateFbEmails) {
-        try {
-          const fbRes = await loginWithEmail(targetFbEmail, cleanPass);
-          const lowerFbEmail = targetFbEmail.toLowerCase();
-          const isFbAdmin = lowerFbEmail === 'hos098sam@gmail.com' || lowerFbEmail === 'ho1029ssam@gmail.com';
-          const isFbTeacher = lowerFbEmail === 'almtflsft@gmail.com';
-          const matchedProfile =
-            fbRes.serverUser ||
-            localUsers.find((u) => u.email?.toLowerCase() === lowerFbEmail) || {
-              id: fbRes.uid,
-              name: isFbAdmin
-                ? 'إدارة المنصة'
-                : isFbTeacher
-                ? 'أ/ سوزان كريم فهمي'
-                : fbRes.displayName || 'طالب منصة المتفلسفة',
-              email: targetFbEmail,
-              phone: isFbAdmin ? '01040672314' : isFbTeacher ? '' : cleanDigits || '',
-              parentPhone: '',
-              schoolYear: isFbAdmin
-                ? 'الدعم الفني للمنصة'
-                : isFbTeacher
-                ? 'الصف الأول الثانوي'
-                : 'الصف الأول الثانوي',
-              ...(isFbTeacher ? { subject: 'الفلسفة والمنطق' } : {}),
-              role: isFbAdmin ? 'admin' : isFbTeacher ? 'teacher' : 'student',
-              status: 'active',
-              emailVerified: true,
-            };
-
-          // Enforce device & UUID session token binding on server
-          const newSessionId =
-            typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-              ? crypto.randomUUID()
-              : `sess_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
-          const regHeaders = await getClientAuthHeaders({ 'Content-Type': 'application/json' });
-          const regRes = await fetch('/api/auth/register-session', {
-            method: 'POST',
-            headers: regHeaders,
-            body: JSON.stringify({
-              userId: matchedProfile.id,
-              phone: matchedProfile.phone || '',
-              current_session_token: newSessionId,
-              activeSessionId: newSessionId,
-              deviceId: deviceInfo.deviceId,
-              deviceName: deviceInfo.deviceName,
-              deviceFingerprint: deviceInfo.fingerprintHash,
-            }),
-          }).catch(() => null);
-
-          if (regRes && !regRes.ok && regRes.status === 403) {
-            const regErr = await regRes.json().catch(() => ({}));
-            setError(regErr.error || 'عذراً، لقد استنفذت الحد المسموح به لتغيير الجهاز (مرتان شهرياً كحد أقصى).');
-            return;
-          }
-
-          const regData = regRes && regRes.ok ? await regRes.json().catch(() => null) : null;
-          const authoritativeToken = regData?.current_session_token || newSessionId;
-          saveSessionToken(authoritativeToken);
-          onDismissSessionConflict?.();
-
-          const authedFallback: User = {
-            ...(matchedProfile as User),
-            current_session_token: authoritativeToken,
-            activeSessionId: authoritativeToken,
-            ...(deviceInfo.fingerprintHash ? { device_fingerprint: deviceInfo.fingerprintHash } : {}),
-          };
-          saveCurrentUser(authedFallback);
-          onAuthSuccess(authedFallback);
-          return;
-        } catch (err: any) {
-          console.warn('Fallback Firebase login attempt error:', err?.message || err);
-        }
+      if (serverErrMsg) {
+        setError(serverErrMsg);
+        return;
       }
 
-      // 4. Never verify plaintext passwords locally in client storage
+      // 3. Never verify plaintext passwords locally in client storage
       const matched = localUsers.find((u) => {
         if (u.accountNumber && u.accountNumber.trim().toLowerCase() === cleanIdentifier.toLowerCase()) {
           return true;
@@ -471,7 +460,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               )}
 
               {/* Normal Password Login Form or Parent Portal Passwordless Form */}
-              {!isForgotMode && (
+              {!isForgotMode && !isBootstrapMode && (
                 roleTab === 'parent' ? (
                   <form
                     onSubmit={async (e) => {
@@ -565,7 +554,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                         type="text"
                         value={identifier}
                         onChange={(e) => setIdentifier(e.target.value)}
-                        placeholder="رقم الهاتف أو اسم المستخدم"
+                        placeholder="رقم الهاتف أو البريد الإلكتروني"
                         required
                         className="w-full pr-10 pl-3 py-2.5 bg-[#F3F4F6]/70 dark:bg-[#0D0D0F] text-[#151515] dark:text-neutral-100 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs sm:text-sm placeholder:text-neutral-400 focus:outline-none focus:border-[#1769D2] focus:ring-2 focus:ring-[#1769D2]/20 transition-all font-sans text-right"
                       />
@@ -625,7 +614,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   </button>
 
                   {/* Forgot Password Link */}
-                  <div className="text-center pt-1">
+                  <div className="text-center pt-1 flex flex-col items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => {
@@ -639,9 +628,84 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                       <MessageCircle className="w-3 h-3" />
                       <span>نسيت كلمة المرور؟</span>
                     </button>
+                    {needsAdminBootstrap && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsBootstrapMode(true);
+                          setError(null);
+                          setSuccessMsg(null);
+                        }}
+                        className="text-[11px] text-amber-600 dark:text-amber-400 hover:underline inline-flex items-center gap-1 font-extrabold cursor-pointer"
+                      >
+                        <KeyRound className="w-3 h-3" />
+                        <span>إعداد كلمة مرور المشرف العام لأول مرة</span>
+                      </button>
+                    )}
                   </div>
                 </form>
                 )
+              )}
+
+              {!isForgotMode && isBootstrapMode && needsAdminBootstrap && (
+                <form onSubmit={handleAdminBootstrap} className="space-y-3 animate-fadeIn">
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-700 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed font-bold">
+                    التهيئة الأولية لحساب المشرف العام: اختر البريد الإداري وحدد كلمة مرور قوية (8 أحرف على الأقل) لتفعيل لوحة الإدارة وربط Supabase.
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-neutral-700 dark:text-neutral-300 block mb-1">
+                      بريد المشرف العام:
+                    </label>
+                    <select
+                      value={bootstrapEmail}
+                      onChange={(e) => setBootstrapEmail(e.target.value)}
+                      className="w-full px-3 py-2 bg-[#F3F4F6]/70 dark:bg-[#0D0D0F] text-[#151515] dark:text-neutral-100 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs font-mono text-left"
+                      dir="ltr"
+                    >
+                      <option value="ho1029ssam@gmail.com">ho1029ssam@gmail.com</option>
+                      <option value="hos098sam@gmail.com">hos098sam@gmail.com</option>
+                    </select>
+                  </div>
+                  <div>
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      value={bootstrapPassword}
+                      onChange={(e) => setBootstrapPassword(e.target.value)}
+                      placeholder="كلمة مرور المشرف الجديدة (8+ أحرف)"
+                      required
+                      minLength={8}
+                      className="w-full px-3 py-2.5 bg-[#F3F4F6]/70 dark:bg-[#0D0D0F] text-[#151515] dark:text-neutral-100 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs sm:text-sm"
+                    />
+                  </div>
+                  <div>
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      value={bootstrapConfirm}
+                      onChange={(e) => setBootstrapConfirm(e.target.value)}
+                      placeholder="تأكيد كلمة المرور"
+                      required
+                      minLength={8}
+                      className="w-full px-3 py-2.5 bg-[#F3F4F6]/70 dark:bg-[#0D0D0F] text-[#151515] dark:text-neutral-100 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs sm:text-sm"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="w-full py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs sm:text-sm transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {loading ? 'جارٍ التفعيل...' : 'حفظ كلمة المرور والدخول للوحة الإدارة'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsBootstrapMode(false);
+                      setError(null);
+                    }}
+                    className="w-full py-1.5 text-xs text-neutral-600 dark:text-neutral-400 hover:text-[#151515] dark:hover:text-white font-bold cursor-pointer"
+                  >
+                    ← العودة لتسجيل الدخول
+                  </button>
+                </form>
               )}
 
               {/* Forgot Password Mode -> Technical Support WhatsApp */}

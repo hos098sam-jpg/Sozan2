@@ -48,7 +48,10 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
   onNavigate,
   onOpenVisualEditor,
 }) => {
-  const isAdmin = currentUser?.role === 'admin' || currentUser?.email === 'hos098sam@gmail.com';
+  const isAdmin =
+    currentUser?.role === 'admin' ||
+    currentUser?.email?.toLowerCase() === 'hos098sam@gmail.com' ||
+    currentUser?.email?.toLowerCase() === 'ho1029ssam@gmail.com';
   const [primaryColor, setPrimaryColor] = useState(
     customTheme?.primaryColor || '#d4af37'
   );
@@ -320,7 +323,7 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
                 <Layout className="w-3.5 h-3.5 text-indigo-400" />
                 <span>تصفح ومعاينة الصفحات بالألوان الجديدة:</span>
               </label>
-              {onOpenVisualEditor && (currentUser?.role === 'admin' || currentUser?.email === 'hos098sam@gmail.com') && (
+              {onOpenVisualEditor && isAdmin && (
                 <button
                   type="button"
                   onClick={() => {

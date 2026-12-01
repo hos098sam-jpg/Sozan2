@@ -94,11 +94,11 @@ import {
   getStudentEnrolledCourses,
   saveStudentEnrolledCourses,
   saveStudentEnrolledCourse,
-  loadAllFromFirebase,
-  subscribeToFirebaseRealtime,
+  loadAllFromCloud,
+  subscribeToCloudRealtime,
   getSavedNotifications,
   getCloudSyncStatus,
-  forcePushAllToFirebase,
+  forcePushAllToCloud,
   deleteCourseFromServer,
   deleteUserFromServer,
   syncDeletedIds,
@@ -107,8 +107,7 @@ import {
   CloudSyncState
 } from './data/initialData';
 import { playNotificationSound } from './utils/notifications';
-import { subscribeToAuthChanges, fetchUserProfile, logoutUser, deleteUserFromFirestore, getPendingSignupProfile, db, auth } from './auth';
-import { doc, onSnapshot, setDoc } from 'firebase/firestore';
+import { fetchUserProfile, logoutUser } from './auth';
 import { Lock, ArrowRight } from 'lucide-react';
 import {
   parsePathnameToRoute,
@@ -116,8 +115,8 @@ import {
   matchesUrlId,
   CourseMediaRouteParams,
 } from './utils/urlRouter';
-import { isSupabaseConfigured } from './lib/supabase';
-import { loadCoursesFromSupabase, supabaseSignOut } from './lib/supabaseSync';
+import { isSupabaseConfigured, initSupabaseConfigFromServer } from './lib/supabase';
+import { loadCoursesFromSupabase, supabaseSignOut, subscribeToSupabaseAuthChanges } from './lib/supabaseSync';
 
 /**
  * Determine the user's primary/main control dashboard according to their role.
@@ -266,7 +265,7 @@ export default function App() {
   });
   const currentUserRef = useRef<User | null>(currentUser);
   currentUserRef.current = currentUser;
-  const [isFirebaseLoading, setIsFirebaseLoading] = useState(true);
+  const [isCloudLoading, setIsCloudLoading] = useState(true);
   const [cloudStatus, setCloudStatus] = useState<CloudSyncState>(getCloudSyncStatus());
 
   // Realtime notification banner when status transitions to 'active'
@@ -405,11 +404,11 @@ export default function App() {
       if (matched) {
         setSelectedCourse(matched);
         setPendingCourseId(null);
-      } else if (!isFirebaseLoading) {
+      } else if (!isCloudLoading) {
         setSelectedCourse(null);
       }
     }
-  }, [courses, pendingCourseId, isFirebaseLoading]);
+  }, [courses, pendingCourseId, isCloudLoading]);
 
   useEffect(() => {
     if (pendingTeacherId && students.length > 0) {
@@ -521,7 +520,7 @@ export default function App() {
     return 'light';
   });
 
-  // === FIREBASE CLOUD STATUS LISTENER ===
+  // === CLOUD STATUS LISTENER ===
   useEffect(() => {
     const handleStatus = (e: any) => {
       if (e.detail) setCloudStatus(e.detail);
@@ -573,120 +572,44 @@ export default function App() {
     });
   }, [currentUser?.id, currentUser?.role, currentUser?.current_session_token, currentUser?.activeSessionId]);
 
-  // === FIREBASE AUTH STATE LISTENER (onAuthStateChanged) ===
+  // === SUPABASE AUTH & PROFILE SYNC LISTENER ===
   useEffect(() => {
-    const unsubAuth = subscribeToAuthChanges(async (fbUser) => {
-      if (isLoggingOutRef.current) return;
-      if (fbUser) {
-        try {
-          const profile = await fetchUserProfile(fbUser.uid);
-          if (isLoggingOutRef.current) return;
-          const pendingSignup = getPendingSignupProfile();
-          const savedLocal = getCurrentUser();
-          const savedUsersMatch = getSavedUsers().find(
-            (u) => u.id === fbUser.uid || (fbUser.email && u.email === fbUser.email)
-          );
-          const localCandidate =
-            (pendingSignup && (!pendingSignup.id || pendingSignup.id === fbUser.uid || pendingSignup.email === fbUser.email)
-              ? { ...pendingSignup, id: fbUser.uid }
-              : null) ||
-            (currentUserRef.current &&
-            (currentUserRef.current.id === fbUser.uid || currentUserRef.current.email === fbUser.email)
-              ? currentUserRef.current
-              : null) ||
-            (savedLocal && (savedLocal.id === fbUser.uid || savedLocal.email === fbUser.email) ? savedLocal : null) ||
-            savedUsersMatch ||
-            null;
-
-          if (profile) {
-            const remoteProfileToken = profile.current_session_token || profile.activeSessionId || '';
-            let localSessionId = getSessionToken();
-            if (!localSessionId && remoteProfileToken) {
-              localSessionId = remoteProfileToken;
-              saveSessionToken(localSessionId);
-            }
-            const verifiedUser: User = ensureUserPrivileges({
-              ...localCandidate,
-              ...profile,
-              name:
-                profile.name && profile.name !== 'مستخدم منصة المتفلسفة'
-                  ? profile.name
-                  : localCandidate?.name || fbUser.displayName || profile.name,
-              phone: profile.phone || localCandidate?.phone || '',
-              parentPhone: profile.parentPhone || localCandidate?.parentPhone || '',
-              schoolYear:
-                profile.schoolYear && profile.schoolYear !== 'طالب منصة المتفلسفة'
-                  ? profile.schoolYear
-                  : profile.schoolYear || localCandidate?.schoolYear || 'الصف الأول الثانوي',
-              current_session_token: localSessionId || remoteProfileToken || undefined,
-              activeSessionId: localSessionId || remoteProfileToken || undefined,
-              emailVerified: fbUser.emailVerified,
-            });
-            setCurrentUser(verifiedUser);
-            saveCurrentUser(verifiedUser);
-          } else {
-            if (localCandidate) {
-              const verifiedLocal = ensureUserPrivileges({
-                name: localCandidate.name,
-                phone: localCandidate.phone,
-                schoolYear: localCandidate.schoolYear,
-                role: localCandidate.role,
-                parentPhone: localCandidate.parentPhone || "",
-                registeredAt: localCandidate.registeredAt || new Date().toISOString(),
-                ...localCandidate,
-                id: fbUser.uid,
-                emailVerified: fbUser.emailVerified,
-              });
-              setCurrentUser(verifiedLocal);
-              saveCurrentUser(verifiedLocal);
-              return;
-            }
-            // New or minimal user
-            const fbLowerEmail = (fbUser.email || '').trim().toLowerCase();
-            const fallbackUser: User = ensureUserPrivileges({
-              id: fbUser.uid,
-              name:
-                fbLowerEmail === 'almtflsft@gmail.com'
-                  ? 'أ/ سوزان كريم فهمي'
-                  : fbUser.displayName || 'مستخدم منصة المتفلسفة',
-              email: fbUser.email || '',
-              phone: '',
-              parentPhone: '',
-              schoolYear: localCandidate?.schoolYear || 'الصف الأول الثانوي',
-              role:
-                fbLowerEmail === 'hos098sam@gmail.com'
-                  ? 'admin'
-                  : fbLowerEmail === 'almtflsft@gmail.com'
-                  ? 'teacher'
-                  : 'student',
-              status: 'active',
-              registeredAt: new Date().toISOString().split('T')[0],
-              emailVerified: fbUser.emailVerified,
-            });
-            setCurrentUser(fallbackUser);
-            saveCurrentUser(fallbackUser);
-          }
-        } catch (err) {
-          console.error('Error synchronizing authenticated user profile:', err);
-        }
-      } else {
-        // Firebase Auth session is null: keep any saved persistent user session intact!
-        const saved = getCurrentUser();
-        if (saved && saved.id) {
-          const privileged = ensureUserPrivileges(saved);
-          setCurrentUser(privileged);
-          return;
-        }
-        setCurrentUser((prev) => {
-          if (prev && prev.id) {
-            return prev;
-          }
-          return null;
-        });
+    let unsub = () => {};
+    const attachAuthListener = () => {
+      try { unsub(); } catch {}
+      if (!isSupabaseConfigured()) {
+        unsub = () => {};
+        return;
       }
-    });
+      unsub = subscribeToSupabaseAuthChanges((sbUser) => {
+        if (isLoggingOutRef.current) return;
+        if (sbUser) {
+          const previousStatus = currentUserRef.current?.status;
+          const verified = ensureUserPrivileges(sbUser);
+          setCurrentUser(verified);
+          saveCurrentUser(verified);
 
-    return () => unsubAuth();
+          if (verified.status === 'active' && previousStatus && previousStatus !== 'active') {
+            playNotificationSound();
+            const targetDashboard = getMainDashboardView(verified);
+            setCurrentView(targetDashboard);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            setAccountActivatedNotice({
+              show: true,
+              message: `تم اعتماد وتفعيل حسابك بنجاح (${verified.name || 'مرحباً بك'})! تم التوجيه للوحة التحكم.`,
+              targetView: targetDashboard,
+            });
+          }
+        }
+      });
+    };
+
+    attachAuthListener();
+    window.addEventListener('al_motafalsifa_supabase_configured', attachAuthListener);
+    return () => {
+      window.removeEventListener('al_motafalsifa_supabase_configured', attachAuthListener);
+      unsub();
+    };
   }, []);
 
   // === SUPABASE PROTECTED MEDIA HYDRATION ON ENROLLMENT CHANGE ===
@@ -707,209 +630,134 @@ export default function App() {
       .catch(() => {});
   }, [currentUser?.id, currentUser?.role, enrolledCoursesKey]);
 
-  // === REALTIME FIRESTORE LISTENER FOR CURRENT USER & SINGLE-DEVICE SESSION ENFORCEMENT ===
-  useEffect(() => {
-    if (!currentUser?.id || isSupabaseConfigured()) return;
-
-    let unsubSnap: (() => void) | null = null;
-
-    const unsubAuth = subscribeToAuthChanges((fbUser) => {
-      if (unsubSnap) {
-        try {
-          unsubSnap();
-        } catch {}
-        unsubSnap = null;
-      }
-
-      // Only attach Firestore listener when Firebase Auth is signed in and matches currentUser.id (or user is admin)
-      const isAuthorizedForDoc =
-        Boolean(fbUser) &&
-        (fbUser!.uid === currentUser.id || fbUser!.email === 'hos098sam@gmail.com');
-
-      if (!isAuthorizedForDoc) return;
-
-      const userDocRef = doc(db, 'users', currentUser.id);
-      unsubSnap = onSnapshot(
-        userDocRef,
-        (snap) => {
-          if (!snap.exists()) {
-            // Document does not exist yet in Firestore.
-            // Only write user data if it is a complete profile (never overwrite with placeholder 'مستخدم منصة المتفلسفة')
-            const me = currentUserRef.current;
-            if (me?.id && me.name && me.name !== 'مستخدم منصة المتفلسفة') {
-              try {
-                const { password, ...safeMe } = me as any;
-                setDoc(
-                  userDocRef,
-                  {
-                    ...safeMe,
-                    updatedAt: new Date().toISOString(),
-                  },
-                  { merge: true }
-                ).catch((e) => console.warn('Could not upsert user doc in Firestore:', e));
-              } catch {}
-            }
-            return;
-          }
-
-          const freshData = snap.data() as User;
-
-          // Single-device UUID current_session_token check for students via Firestore realtime listener
-          const remoteToken = freshData.current_session_token || freshData.activeSessionId;
-          if (remoteToken) {
-            try {
-              const localSessionId = getSessionToken();
-              const loginTs = Number(localStorage.getItem('al_motafalsifa_session_login_ts') || '0');
-              const isPastLoginGrace = Date.now() - loginTs > 8000;
-
-              if (!localSessionId) {
-                saveSessionToken(remoteToken);
-              } else if (
-                localSessionId !== remoteToken &&
-                isPastLoginGrace &&
-                !snap.metadata?.fromCache &&
-                (freshData.role === 'student' || currentUserRef.current?.role === 'student')
-              ) {
-                const remoteTsMatch = String(remoteToken).match(/sess_(\d+)_/);
-                const localTsMatch = String(localSessionId).match(/sess_(\d+)_/);
-                const remoteTs = remoteTsMatch ? Number(remoteTsMatch[1]) : 0;
-                const localTs = localTsMatch ? Number(localTsMatch[1]) : loginTs;
-
-                if (remoteTs > 0 && localTs > 0 && remoteTs <= localTs + 2000) {
-                  setDoc(
-                    userDocRef,
-                    { current_session_token: localSessionId, activeSessionId: localSessionId },
-                    { merge: true }
-                  ).catch(() => {});
-                } else {
-                  triggerConcurrentDeviceLogout('تم تسجيل الدخول من جهاز آخر');
-                  return;
-                }
-              }
-            } catch {}
-          }
-
-          const previousStatus = currentUserRef.current?.status;
-          const currentMe = currentUserRef.current;
-          const freshUser: User = ensureUserPrivileges({
-            ...currentMe,
-            ...freshData,
-            name:
-              freshData.name && freshData.name !== 'مستخدم منصة المتفلسفة'
-                ? freshData.name
-                : currentMe?.name && currentMe.name !== 'مستخدم منصة المتفلسفة'
-                ? currentMe.name
-                : freshData.name,
-            phone: freshData.phone || currentMe?.phone || '',
-            parentPhone: freshData.parentPhone || currentMe?.parentPhone || '',
-            schoolYear:
-              freshData.schoolYear && freshData.schoolYear !== 'طالب منصة المتفلسفة'
-                ? freshData.schoolYear
-                : currentMe?.schoolYear && currentMe.schoolYear !== 'طالب منصة المتفلسفة'
-                ? currentMe.schoolYear
-                : freshData.schoolYear,
-            id: currentMe?.id || freshData.id || snap.id,
-            role: freshData.role || currentMe?.role || 'student',
-            authProvider: freshData.authProvider || currentMe?.authProvider,
-            emailVerified: auth.currentUser?.emailVerified ?? freshData.emailVerified ?? currentMe?.emailVerified,
-          });
-
-          // Self-heal Firestore document if it had placeholder values that were repaired from 4-part name / email
-          if (
-            (freshData.name === 'مستخدم منصة المتفلسفة' && freshUser.name !== 'مستخدم منصة المتفلسفة') ||
-            (!freshData.phone && freshUser.phone) ||
-            (freshData.schoolYear === 'طالب منصة المتفلسفة' && freshUser.schoolYear !== 'طالب منصة المتفلسفة')
-          ) {
-            setDoc(
-              userDocRef,
-              {
-                name: freshUser.name,
-                phone: freshUser.phone,
-                parentPhone: freshUser.parentPhone,
-                schoolYear: freshUser.schoolYear,
-              },
-              { merge: true }
-            ).catch(() => {});
-          }
-
-          setCurrentUser(freshUser);
-          saveCurrentUser(freshUser);
-
-          // Check if status transitioned to 'active' from pending/rejected or any non-active state
-          if (freshUser.status === 'active' && previousStatus !== 'active') {
-            console.log('🎉 [Firebase Status] تم قبول وتفعيل الحساب من قِبل الإدارة! توجيه فوري للوحة التحكم الرئيسية...');
-            playNotificationSound();
-            const targetDashboard = getMainDashboardView(freshUser);
-            setCurrentView(targetDashboard);
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-
-            setAccountActivatedNotice({
-              show: true,
-              message: `تم اعتماد وتفعيل حسابك بنجاح (${freshUser.name || 'مرحباً بك'})! تم التوجيه للوحة التحكم.`,
-              targetView: targetDashboard,
-            });
-          }
-        },
-        (err) => {
-          console.warn('Firestore current user snapshot listener error:', err?.message || err);
-        }
-      );
-    });
-
-    return () => {
-      unsubAuth();
-      if (unsubSnap) {
-        try {
-          unsubSnap();
-        } catch {}
-      }
-    };
-  }, [currentUser?.id]);
-
-  // === FIREBASE SYNC & REALTIME SUBSCRIPTION ===
+  // === SUPABASE CLOUD SYNC & REALTIME SUBSCRIPTION ===
   useEffect(() => {
     let isMounted = true;
+    let unsubscribeRealtime = () => {};
+
+    const knownNotifIds = new Set<string>();
+    try {
+      getSavedNotifications().forEach((n) => knownNotifIds.add(n.id));
+    } catch {}
+
+    const attachRealtime = () => {
+      try { unsubscribeRealtime(); } catch {}
+      unsubscribeRealtime = subscribeToCloudRealtime({
+        onCourses: (newCourses) => {
+          if (isMounted) setCourses(newCourses);
+        },
+        onUsers: (newUsers) => {
+          if (isMounted) {
+            setStudents((prev) => mergeUsers(prev, newUsers));
+            const currentMe = currentUserRef.current;
+            if (currentMe) {
+              const fresh = newUsers.find((u) => u.id === currentMe.id || (u.phone && u.phone === currentMe.phone));
+              if (fresh) {
+                const previousStatus = currentMe.status;
+                const freshUser: User = ensureUserPrivileges({
+                  ...currentMe,
+                  ...fresh,
+                  activeSessionId: currentMe.activeSessionId || fresh.activeSessionId,
+                });
+                setCurrentUser(freshUser);
+                saveCurrentUser(freshUser);
+
+                if (freshUser.status === 'active' && previousStatus !== 'active') {
+                  console.log('🎉 [Supabase Users Sync] تم تفعيل الحساب من قِبل الإدارة! توجيه فوري للوحة التحكم الرئيسية...');
+                  playNotificationSound();
+                  const targetDashboard = getMainDashboardView(freshUser);
+                  setCurrentView(targetDashboard);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+
+                  setAccountActivatedNotice({
+                    show: true,
+                    message: `تم اعتماد تفعيل الحساب من السحابة بنجاح! تم التوجيه للوحة التحكم.`,
+                    targetView: targetDashboard,
+                  });
+                }
+              }
+            }
+          }
+        },
+        onSettings: (newSettings) => {
+          if (isMounted) setPlatformSettings(newSettings);
+        },
+        onCompetitions: (newComps) => {
+          if (isMounted) setCompetitions(newComps);
+        },
+        onNotifications: (newNotifs) => {
+          if (!isMounted) return;
+          const brandNew = newNotifs.find((n) => !knownNotifIds.has(n.id));
+          if (brandNew) {
+            playNotificationSound();
+            if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+              try {
+                new Notification(brandNew.title, {
+                  body: brandNew.message,
+                  icon: '/logo.png',
+                  dir: 'rtl',
+                  lang: 'ar',
+                });
+              } catch (err) {}
+            }
+          }
+          newNotifs.forEach((n) => knownNotifIds.add(n.id));
+        },
+      });
+    };
+
     const syncFromCloud = async () => {
-      try {
-        let fastRes = await fetch('/api/platform-data').then((r) => r.ok ? r.json() : null).catch(() => null);
-        if (!fastRes) {
-          fastRes = await fetch('/initial_platform_data.json').then((r) => r.ok ? r.json() : null).catch(() => null);
-        }
-        if (isMounted && fastRes) {
-          syncDeletedIds(
-            fastRes.deletedCourseIds,
-            fastRes.deletedUserIds,
-            fastRes.deletedExamIds,
-            fastRes.deletedNotificationIds,
-            fastRes.deletedCouponIds
-          );
-          if (Array.isArray(fastRes.courses) && fastRes.courses.length > 0) {
-            setCourses((prev) => mergeCourses(prev, fastRes.courses));
+      await initSupabaseConfigFromServer().catch(() => false);
+      if (!isMounted) return;
+
+      const isSb = isSupabaseConfigured();
+      if (!isSb) {
+        try {
+          const fastRes = await fetch('/api/platform-data').then((r) => r.ok ? r.json() : null).catch(() => null);
+          if (isMounted && fastRes) {
+            syncDeletedIds(
+              fastRes.deletedCourseIds,
+              fastRes.deletedUserIds,
+              fastRes.deletedExamIds,
+              fastRes.deletedNotificationIds,
+              fastRes.deletedCouponIds
+            );
+            if (Array.isArray(fastRes.courses) && fastRes.courses.length > 0) {
+              setCourses((prev) => mergeCourses(prev, fastRes.courses));
+            }
+            if (Array.isArray(fastRes.users) && fastRes.users.length > 0) {
+              setStudents((prev) => mergeUsers(prev, fastRes.users));
+            }
+            if (fastRes.settings && fastRes.settings.platformName) {
+              setPlatformSettings(fastRes.settings);
+            }
+            if (Array.isArray(fastRes.notifications)) {
+              const delNotifs = getDeletedNotificationIds();
+              const cleanNotifs = fastRes.notifications.filter((n: any) => n && n.id && !delNotifs.includes(n.id));
+              saveNotifications(cleanNotifs);
+            }
           }
-          if (Array.isArray(fastRes.users) && fastRes.users.length > 0) {
-            setStudents((prev) => mergeUsers(prev, fastRes.users));
-          }
-          if (fastRes.settings && fastRes.settings.platformName) {
-            setPlatformSettings(fastRes.settings);
-          }
-          if (Array.isArray(fastRes.notifications)) {
-            const delNotifs = getDeletedNotificationIds();
-            const cleanNotifs = fastRes.notifications.filter((n: any) => n && n.id && !delNotifs.includes(n.id));
-            saveNotifications(cleanNotifs);
-          }
-        }
-      } catch {}
+        } catch {}
+      }
 
       try {
-        console.log("☁️ جاري التحميل من سحابة Firebase...");
-        const data = await loadAllFromFirebase();
+        console.log("☁️ جاري التحميل من سحابة Supabase...");
+        const data = await loadAllFromCloud();
         if (isMounted) {
-          if (Array.isArray(data.courses) && data.courses.length > 0) {
-            setCourses((prev) => mergeCourses(prev, data.courses));
+          if (Array.isArray(data.courses)) {
+            if (isSb) {
+              setCourses(data.courses);
+            } else if (data.courses.length > 0) {
+              setCourses((prev) => mergeCourses(prev, data.courses));
+            }
             console.log("✅ تم اعتماد الكورسات من السحابة:", data.courses.length);
           }
-          if (Array.isArray(data.users) && data.users.length > 0) {
-            setStudents((prev) => mergeUsers(prev, data.users));
+          if (Array.isArray(data.users)) {
+            if (isSb && data.users.length > 0) {
+              setStudents(data.users);
+            } else if (data.users.length > 0) {
+              setStudents((prev) => mergeUsers(prev, data.users));
+            }
             console.log("✅ تم اعتماد المستخدمين من السحابة:", data.users.length);
           }
           if (Array.isArray(data.competitions)) {
@@ -920,88 +768,26 @@ export default function App() {
           }
         }
       } catch (e) {
-        console.error("Firebase sync error", e);
+        console.error("Cloud sync error", e);
       } finally {
-        if (isMounted) setIsFirebaseLoading(false);
+        if (isMounted) setIsCloudLoading(false);
+      }
+
+      if (isMounted) {
+        attachRealtime();
       }
     };
+
     syncFromCloud();
-
-    // Track initial notifications so we don't alert on initial page load
-    const knownNotifIds = new Set<string>();
-    try {
-      getSavedNotifications().forEach((n) => knownNotifIds.add(n.id));
-    } catch {}
-
-    // Subscribe to realtime changes in Firebase
-    const unsubscribe = subscribeToFirebaseRealtime({
-      onCourses: (newCourses) => {
-        if (isMounted) setCourses(newCourses);
-      },
-      onUsers: (newUsers) => {
-        if (isMounted) {
-          setStudents((prev) => mergeUsers(prev, newUsers));
-          const currentMe = currentUserRef.current;
-          if (currentMe) {
-            const fresh = newUsers.find((u) => u.id === currentMe.id || (u.phone && u.phone === currentMe.phone));
-            if (fresh) {
-              const previousStatus = currentMe.status;
-              const freshUser: User = ensureUserPrivileges({
-                ...currentMe,
-                ...fresh,
-                activeSessionId: currentMe.activeSessionId || fresh.activeSessionId,
-              });
-              setCurrentUser(freshUser);
-              saveCurrentUser(freshUser);
-
-              if (freshUser.status === 'active' && previousStatus !== 'active') {
-                console.log('🎉 [Firebase Users Sync] تم تفعيل الحساب من قِبل الإدارة! توجيه فوري للوحة التحكم الرئيسية...');
-                playNotificationSound();
-                const targetDashboard = getMainDashboardView(freshUser);
-                setCurrentView(targetDashboard);
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-
-                setAccountActivatedNotice({
-                  show: true,
-                  message: `تم اعتماد تفعيل الحساب من السحابة بنجاح! تم التوجيه للوحة التحكم.`,
-                  targetView: targetDashboard,
-                });
-              }
-            }
-          }
-        }
-      },
-      onSettings: (newSettings) => {
-        if (isMounted) setPlatformSettings(newSettings);
-      },
-      onCompetitions: (newComps) => {
-        if (isMounted) setCompetitions(newComps);
-      },
-      onNotifications: (newNotifs) => {
-        if (!isMounted) return;
-        // Check if any incoming notification is new and was not in the initial set
-        const brandNew = newNotifs.find((n) => !knownNotifIds.has(n.id));
-        if (brandNew) {
-          playNotificationSound();
-          if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-            try {
-              new Notification(brandNew.title, {
-                body: brandNew.message,
-                icon: '/logo.png',
-                dir: 'rtl',
-                lang: 'ar',
-              });
-            } catch (err) {}
-          }
-        }
-        // Keep known IDs updated
-        newNotifs.forEach((n) => knownNotifIds.add(n.id));
-      },
-    });
+    const handleConfigured = () => {
+      syncFromCloud();
+    };
+    window.addEventListener('al_motafalsifa_supabase_configured', handleConfigured);
 
     return () => {
       isMounted = false;
-      unsubscribe();
+      window.removeEventListener('al_motafalsifa_supabase_configured', handleConfigured);
+      unsubscribeRealtime();
     };
   }, []);
 
@@ -1239,7 +1025,6 @@ export default function App() {
     const updatedUsers = students.filter((s) => s.id !== teacherId);
     setStudents(updatedUsers);
     saveUsers(updatedUsers);
-    deleteUserFromFirestore(teacherId).catch(() => {});
     deleteUserFromServer(teacherId).catch(() => {});
 
     const isTeacherCourse = (c: Course) => {
@@ -1444,7 +1229,7 @@ export default function App() {
     setCurrentUser(privileged);
     saveCurrentUser(privileged);
 
-    // Sync the new current_session_token and device fingerprint binding to server, local cache, and Firestore
+    // Sync the new current_session_token and device fingerprint binding to server, local cache, and Supabase
     saveSingleUserToServer(privileged).catch(() => {});
     const regHeaders = await getClientAuthHeaders({ 'Content-Type': 'application/json' });
     const regRes = await fetch('/api/auth/register-session', {
@@ -1483,24 +1268,6 @@ export default function App() {
         setCurrentUser(synced);
         saveCurrentUser(synced);
       }
-    }
-
-    if (privileged.id && !isSupabaseConfigured()) {
-      try {
-        setDoc(
-          doc(db, 'users', privileged.id),
-          {
-            current_session_token: newSessionId,
-            activeSessionId: newSessionId,
-            device_fingerprint: deviceInfo.fingerprintHash || null,
-            currentDeviceId: privileged.currentDeviceId || null,
-            currentDeviceName: privileged.currentDeviceName || null,
-            lastLoginAt: nowIso,
-            updatedAt: nowIso,
-          },
-          { merge: true }
-        ).catch(() => {});
-      } catch {}
     }
 
     if (isSupabaseConfigured()) {
@@ -1673,20 +1440,6 @@ export default function App() {
     setStudents(updatedStudents);
     saveUsers(updatedStudents);
     saveSingleUserToServer(updatedUser);
-
-    // Explicitly persist updated examResults to user's Firestore document
-    if (updatedUser.id) {
-      try {
-        setDoc(
-          doc(db, 'users', updatedUser.id),
-          {
-            examResults: updatedResults,
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        ).catch((err) => console.warn('Sync examResults to Firestore warning:', err));
-      } catch {}
-    }
   };
 
   const handleSelectCourse = (course: Course) => {
@@ -1803,35 +1556,52 @@ export default function App() {
         onOpenThemeCustomizer={isAdminUser ? () => setIsThemeCustomizerOpen(true) : undefined}
       />
       <div className="flex-1 min-w-0 w-full md:w-auto flex flex-col transition-all duration-300">
-        {/* Realtime Cloud Status Banner (only shown if explicit error) */}
+        {/* Realtime Supabase Cloud Status Banner */}
         {cloudSyncNotice && (
           <div className="bg-emerald-600 text-white px-4 py-2 text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-md">
             <CheckCircle className="w-4 h-4 shrink-0" />
             <span>{cloudSyncNotice}</span>
           </div>
         )}
-        {cloudStatus.status === 'error' ? (
+        {isAdminUser && (!isSupabaseConfigured() || cloudStatus.status === 'error') ? (
           <div className="bg-amber-600 text-white px-4 py-2.5 text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-3 shadow-md">
             <div className="flex items-center gap-2">
               <AlertCircle className="w-5 h-5 shrink-0 text-amber-200" />
               <span>
-                <strong>تنبيه السحابة:</strong> {cloudStatus.errorDetails || 'فشل الاتصال بقاعدة بيانات Firebase. يعمل الموقع حالياً بالبيانات الاحتياطية.'}
+                <strong>حالة سحابة Supabase:</strong>{' '}
+                {!isSupabaseConfigured()
+                  ? 'لم يتم ربط مشروع Supabase في هذا المتصفح بعد — أضف رابط المشروع والمفتاح العام من تبويب الإعدادات لتفعيل المزامنة الدائمة.'
+                  : cloudStatus.errorDetails || 'تعذر الاتصال بقاعدة بيانات Supabase، يرجى التحقق من الإعدادات أو تنفيذ supabase/schema.sql.'}
               </span>
             </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={async () => {
-                  const ok = await forcePushAllToFirebase();
-                  if (ok) {
-                    setCloudSyncNotice('تمت المزامنة بنجاح مع سحابة Firebase!');
-                    setTimeout(() => setCloudSyncNotice(null), 3500);
-                  }
+                onClick={() => {
+                  setAdminRequestedTab('settings');
+                  setAdminTabNonce((n) => n + 1);
+                  setCurrentView('admin');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
-                className="px-3 py-1 bg-white text-amber-900 rounded-lg text-xs font-black hover:bg-amber-100 transition-colors shadow-xs cursor-pointer"
+                className="px-3 py-1 bg-slate-900 text-white rounded-lg text-xs font-black hover:bg-slate-800 transition-colors shadow-xs cursor-pointer"
               >
-                إعادة محاولة المزامنة بالسحابة 🔄
+                إعدادات ربط Supabase ⚙️
               </button>
+              {isSupabaseConfigured() && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ok = await forcePushAllToCloud();
+                    if (ok) {
+                      setCloudSyncNotice('تمت المزامنة بنجاح مع سحابة Supabase!');
+                      setTimeout(() => setCloudSyncNotice(null), 3500);
+                    }
+                  }}
+                  className="px-3 py-1 bg-white text-amber-900 rounded-lg text-xs font-black hover:bg-amber-100 transition-colors shadow-xs cursor-pointer"
+                >
+                  إعادة محاولة المزامنة 🔄
+                </button>
+              )}
             </div>
           </div>
         ) : null}
@@ -1950,7 +1720,7 @@ export default function App() {
                   <div className="text-xs sm:text-sm">
                     <div className="font-black">حسابك قيد مراجعة وتدقيق الإدارة حالياً</div>
                     <p className="text-xs text-amber-800 dark:text-amber-300 font-medium">
-                      يمكنك متابعة حالة الطلب أو إعادة تحميل التطبيق بمجرد اعتماد وتفعيل الحساب في Firebase.
+                      يمكنك متابعة حالة الطلب أو إعادة تحميل التطبيق بمجرد اعتماد وتفعيل الحساب في السحابة.
                     </p>
                   </div>
                 </div>
@@ -2154,7 +1924,7 @@ export default function App() {
                 );
               }
 
-              if (isFirebaseLoading || pendingCourseId) {
+              if (isCloudLoading || pendingCourseId) {
                 return (
                   <div className="max-w-md mx-auto py-20 text-center space-y-3" dir="rtl">
                     <RefreshCw className="w-8 h-8 text-[#E31B23] animate-spin mx-auto" />

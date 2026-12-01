@@ -30,8 +30,7 @@ import {
 import { Course, CourseLesson, LessonVideo, LessonPdf, CourseExam, ExamQuestion } from '../types';
 import { saveExamToStore, deleteExamFromStore, saveCourses, getSavedCourses, addDeletedVideoId } from '../data/initialData';
 import { compressImageFile } from '../utils/imageUtils';
-import { ref as storageRef, uploadBytesResumable, getDownloadURL } from 'firebase/storage';
-import { storage } from '../firebase';
+import { isSupabaseConfigured, getSupabaseClient } from '../lib/supabase';
 import { SecureVideoPlayer } from './SecureVideoPlayer';
 import {
   uploadVideoToVcdn,
@@ -663,41 +662,34 @@ export const CourseLessonManagerModal: React.FC<CourseLessonManagerModalProps> =
           );
           playlistUrl = vaultResult.videoUrl;
         } catch (vaultErr: any) {
-          console.warn('Server vault upload notice, attempting Firebase Storage fallback:', vaultErr);
-        const safeExt = (file.name.split('.').pop() || 'mp4').replace(/[^a-zA-Z0-9]/g, '') || 'mp4';
-        const filePath = `courses/${course.id}/videos/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${safeExt}`;
-        const fileRef = storageRef(storage, filePath);
-        playlistUrl = await new Promise<string>((resolve, reject) => {
-          const uploadTask = uploadBytesResumable(fileRef, file, {
-            contentType: file.type || 'video/mp4',
+          console.warn('Server vault upload notice, attempting Supabase Storage fallback:', vaultErr);
+          const sb = isSupabaseConfigured() ? getSupabaseClient() : null;
+          if (!sb) {
+            throw new Error(vaultErr?.message || 'تعذر رفع الفيديو: يرجى التأكد من اتصال خادم الرفع أو تفعيل Supabase Storage.');
+          }
+          const safeExt = (file.name.split('.').pop() || 'mp4').replace(/[^a-zA-Z0-9]/g, '') || 'mp4';
+          const filePath = `courses/${course.id}/videos/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${safeExt}`;
+          setGhHlsProgress({
+            percentage: 25,
+            uploadedMB: '0.0',
+            totalMB,
+            speedMBps: '0.0',
+            statusText: `جاري رفع الفيديو إلى مخزن Supabase السحابي (${totalMB} MB)...`,
           });
-          uploadTask.on(
-            'state_changed',
-            (snapshot) => {
-              const pct =
-                snapshot.totalBytes > 0
-                  ? Math.max(5, Math.min(98, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100)))
-                  : 10;
-              const uploadedMB = (snapshot.bytesTransferred / (1024 * 1024)).toFixed(1);
-              setGhHlsProgress({
-                percentage: pct,
-                uploadedMB,
-                totalMB,
-                speedMBps: '0.0',
-                statusText: `جاري رفع الفيديو إلى مخزن المنصة السحابي (${uploadedMB} / ${totalMB} MB)...`,
-              });
-            },
-            (err) => reject(err),
-            async () => {
-              try {
-                const url = await getDownloadURL(uploadTask.snapshot.ref);
-                resolve(url);
-              } catch (e) {
-                reject(e);
-              }
-            }
-          );
-          });
+          const { error: uploadErr } = await sb.storage
+            .from('course-media')
+            .upload(filePath, file, {
+              contentType: file.type || 'video/mp4',
+              upsert: true,
+            });
+          if (uploadErr) {
+            throw new Error(uploadErr.message || 'تعذر رفع الفيديو إلى مخزن Supabase.');
+          }
+          const { data: pubData } = sb.storage.from('course-media').getPublicUrl(filePath);
+          playlistUrl = pubData?.publicUrl || '';
+          if (!playlistUrl) {
+            throw new Error('تم رفع الملف لكن تعذر الحصول على رابط التشغيل من Supabase.');
+          }
         }
       }
 

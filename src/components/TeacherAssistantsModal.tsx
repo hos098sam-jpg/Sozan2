@@ -22,8 +22,6 @@ import {
   addDeletedUserId,
   deleteUserFromServer,
 } from '../data/initialData';
-import { deleteUserFromFirestore, db } from '../auth';
-import { doc, setDoc } from 'firebase/firestore';
 
 interface Props {
   isOpen: boolean;
@@ -187,9 +185,6 @@ export const TeacherAssistantsModal: React.FC<Props> = ({
       saveUsers(updatedList);
       if (updatedAssistantObj) {
         saveSingleUserToServer(updatedAssistantObj).catch(() => {});
-        // Firestore rules forbid writing plaintext password key on /users/{id}
-        const { password: _omitPassword, ...firestoreSafeObj } = updatedAssistantObj;
-        setDoc(doc(db, 'users', editingAssistantId), firestoreSafeObj, { merge: true }).catch(() => {});
       }
       showToast(`تم تحديث بيانات وتخصص ${genderRoleWord} بنجاح ✅`);
       resetForm();
@@ -218,9 +213,6 @@ export const TeacherAssistantsModal: React.FC<Props> = ({
       onUpdateUsers(updatedList);
       saveUsers(updatedList);
       saveSingleUserToServer(newAssistant).catch(() => {});
-      // Strip password before writing directly to Firestore (server hashes & stores credentials safely)
-      const { password: _omitPassword, ...firestoreSafeNew } = newAssistant;
-      setDoc(doc(db, 'users', newAssistant.id), firestoreSafeNew, { merge: true }).catch(() => {});
       showToast(`تمت إضافة ${genderRoleWord} (${cleanName}) بنجاح! يمكنه الدخول الآن بالرقم وكلمة المرور ✅`);
       resetForm();
     }
@@ -235,7 +227,6 @@ export const TeacherAssistantsModal: React.FC<Props> = ({
     onUpdateUsers(updatedList);
     saveUsers(updatedList);
     deleteUserFromServer(assistant.id).catch(() => {});
-    deleteUserFromFirestore(assistant.id).catch(() => {});
     if (editingAssistantId === assistant.id) {
       resetForm();
     }

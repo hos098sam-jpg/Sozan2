@@ -155,7 +155,8 @@ export async function checkStudentSubscriptionInDB(studentId?: string, lessonOrV
   if (!user) return false;
 
   // المشرف والمعلم لهما صلاحية الوصول المباشر
-  if (user.role === 'admin' || user.role === 'teacher' || user.email === 'hos098sam@gmail.com') {
+  const uEmail = String(user.email || '').trim().toLowerCase();
+  if (user.role === 'admin' || user.role === 'teacher' || uEmail === 'hos098sam@gmail.com' || uEmail === 'ho1029ssam@gmail.com') {
     return true;
   }
 

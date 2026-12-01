@@ -17,8 +17,6 @@ import {
 } from 'lucide-react';
 import { User, SupportChatTicket, SupportChatMessage } from '../types';
 import { compressImageFile } from '../utils/imageUtils';
-import { db, auth } from '../auth';
-import { doc, onSnapshot, setDoc, getDoc } from 'firebase/firestore';
 import { getClientAuthHeaders } from '../utils/authToken';
 
 interface FloatingSupportChatProps {
@@ -114,43 +112,16 @@ export const FloatingSupportChat: React.FC<FloatingSupportChatProps> = ({
     fetchLatestTicket();
     const interval = setInterval(fetchLatestTicket, 3500);
 
-    // Only subscribe to Firestore support_chats doc if authenticated as admin/teacher
-    let unsubFirestore: (() => void) | null = null;
-    const isPrivileged =
-      Boolean(auth.currentUser) &&
-      (currentUser?.role === 'admin' ||
-        currentUser?.role === 'teacher' ||
-        auth.currentUser?.email === 'hos098sam@gmail.com');
-
-    if (isPrivileged) {
-      try {
-        const docRef = doc(db, 'al_motafalsifa_data', 'support_chats');
-        unsubFirestore = onSnapshot(
-          docRef,
-          (snap) => {
-            if (!snap.exists() || !isMounted) return;
-            const allTickets: SupportChatTicket[] = snap.data()?.data || [];
-            if (Array.isArray(allTickets)) {
-              const matched = allTickets.find(
-                (t) => t.id === ticketId || normalizePhone(t.studentPhone) === cleanPhone
-              );
-              if (matched) {
-                setActiveTicket(matched);
-                if (!isOpen) {
-                  setUnreadCount(matched.unreadByStudent || 0);
-                }
-              }
-            }
-          },
-          () => {}
-        );
-      } catch {}
-    }
+    try {
+      const cached = localStorage.getItem(`al_motafalsifa_support_ticket_${cleanPhone}`);
+      if (cached && !activeTicket) {
+        setActiveTicket(JSON.parse(cached));
+      }
+    } catch {}
 
     return () => {
       isMounted = false;
       clearInterval(interval);
-      if (unsubFirestore) unsubFirestore();
     };
   }, [studentPhone, isOpen, step, currentUser?.role]);
 
@@ -161,27 +132,12 @@ export const FloatingSupportChat: React.FC<FloatingSupportChatProps> = ({
     }
   }, [activeTicket?.messages?.length, isOpen, step]);
 
-  const syncTicketToFirestoreCloud = async (updatedTicket: SupportChatTicket) => {
-    const isPrivileged =
-      Boolean(auth.currentUser) &&
-      (currentUser?.role === 'admin' ||
-        currentUser?.role === 'teacher' ||
-        auth.currentUser?.email === 'hos098sam@gmail.com');
-    if (!isPrivileged) return;
+  const cacheTicketLocally = (updatedTicket: SupportChatTicket) => {
     try {
-      const docRef = doc(db, 'al_motafalsifa_data', 'support_chats');
-      const snap = await getDoc(docRef);
-      let list: SupportChatTicket[] = [];
-      if (snap.exists() && Array.isArray(snap.data()?.data)) {
-        list = snap.data()?.data;
+      const cleanPhone = normalizePhone(updatedTicket.studentPhone);
+      if (cleanPhone) {
+        localStorage.setItem(`al_motafalsifa_support_ticket_${cleanPhone}`, JSON.stringify(updatedTicket));
       }
-      const existsIdx = list.findIndex((t) => t.id === updatedTicket.id);
-      if (existsIdx >= 0) {
-        list[existsIdx] = updatedTicket;
-      } else {
-        list = [updatedTicket, ...list];
-      }
-      await setDoc(docRef, { data: list, updatedAt: new Date().toISOString() }, { merge: true });
     } catch {}
   };
 
@@ -223,7 +179,7 @@ export const FloatingSupportChat: React.FC<FloatingSupportChatProps> = ({
       const data = await res.json();
       if (res.ok && data?.ticket) {
         setActiveTicket(data.ticket);
-        syncTicketToFirestoreCloud(data.ticket);
+        cacheTicketLocally(data.ticket);
         setStep('chat');
         setUnreadCount(0);
       } else {
@@ -254,7 +210,7 @@ export const FloatingSupportChat: React.FC<FloatingSupportChatProps> = ({
           ],
         };
         setActiveTicket(fallbackTicket);
-        syncTicketToFirestoreCloud(fallbackTicket);
+        cacheTicketLocally(fallbackTicket);
         setStep('chat');
       }
     } catch {
@@ -293,7 +249,7 @@ export const FloatingSupportChat: React.FC<FloatingSupportChatProps> = ({
       const data = await res.json();
       if (res.ok && data?.ticket) {
         setActiveTicket(data.ticket);
-        syncTicketToFirestoreCloud(data.ticket);
+        cacheTicketLocally(data.ticket);
       } else {
         const nowStr = new Date().toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
         const nowMs = Date.now();
@@ -315,7 +271,7 @@ export const FloatingSupportChat: React.FC<FloatingSupportChatProps> = ({
           messages: [...(activeTicket.messages || []), newMsg],
         };
         setActiveTicket(updated);
-        syncTicketToFirestoreCloud(updated);
+        cacheTicketLocally(updated);
       }
     } catch {} finally {
       setIsSending(false);
@@ -330,7 +286,7 @@ export const FloatingSupportChat: React.FC<FloatingSupportChatProps> = ({
           <button
             type="button"
             onClick={() => {
-              if ((currentUser?.role === 'admin' || currentUser?.email?.toLowerCase() === 'hos098sam@gmail.com') && onOpenAdminSupport) {
+              if ((currentUser?.role === 'admin' || currentUser?.email?.toLowerCase() === 'hos098sam@gmail.com' || currentUser?.email?.toLowerCase() === 'ho1029ssam@gmail.com') && onOpenAdminSupport) {
                 onOpenAdminSupport();
                 return;
               }

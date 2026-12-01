@@ -51,8 +51,6 @@ import { Course, CourseExam, User, CourseAccessCode, CourseLesson, LessonVideo, 
 import { ExamTakeView } from './ExamTakeView';
 import { SecureVideoPlayer } from './SecureVideoPlayer';
 import { CertificateModal } from './CertificateModal';
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { db } from '../firebase';
 import { createGatewayVideoPayload } from '../utils/mediaUtils';
 import { getClientAuthHeaders } from '../utils/authToken';
 import { matchesUrlId } from '../utils/urlRouter';
@@ -677,10 +675,13 @@ export const CourseDetailView: React.FC<CourseDetailViewProps> = ({
           status: "Pending",
           createdAt: new Date().toISOString(),
         };
-        await setDoc(doc(db, "orders", orderId), {
-          ...pendingOrder,
-          updatedAt: serverTimestamp(),
-        });
+        try {
+          const existingOrders = JSON.parse(localStorage.getItem('al_motafalsifa_pending_orders') || '[]');
+          localStorage.setItem(
+            'al_motafalsifa_pending_orders',
+            JSON.stringify([{ ...pendingOrder, updatedAt: new Date().toISOString() }, ...(Array.isArray(existingOrders) ? existingOrders : [])])
+          );
+        } catch {}
         setActivePendingOrder(pendingOrder);
         setWalletSuccess(
           isInstaPay

@@ -1,6 +1,6 @@
 /**
  * High-performance browser image compression and safe storage utilities.
- * Prevents localStorage quota exceeded errors and Firestore 1MB document payload limits.
+ * Prevents localStorage quota exceeded errors and large cloud payload limits.
  */
 
 export async function compressImageFile(

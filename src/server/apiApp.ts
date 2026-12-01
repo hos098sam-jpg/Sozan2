@@ -5,10 +5,6 @@ import fs from "fs";
 import path from "path";
 import multer from "multer";
 import FormData from "form-data";
-import { initializeApp as initAdminApp, getApps as getAdminApps, cert } from "firebase-admin/app";
-import { getAuth } from "firebase-admin/auth";
-import { getFirestore, FieldValue } from "firebase-admin/firestore";
-import type { DecodedIdToken } from "firebase-admin/auth";
 import { 
   sendOtpViaBaileys, 
   sendParentOtpViaBaileys,
@@ -158,12 +154,17 @@ export function isForeignQalbUser(u: any): boolean {
   return false;
 }
 
+export function isAdminEmailServer(email: any): boolean {
+  const em = String(email || "").trim().toLowerCase();
+  return em === "hos098sam@gmail.com" || em === "ho1029ssam@gmail.com";
+}
+
 export function isBelongingToMotafalsifa(u: any, knownIds?: Set<string>): boolean {
   if (!u || !u.id || isForeignQalbUser(u)) return false;
   const plat = String(u.platform || "").trim().toLowerCase();
   if (plat === "al_motafalsifa") return true;
   const em = String(u.email || "").trim().toLowerCase();
-  if (em === "hos098sam@gmail.com" || em === "almtflsft@gmail.com" || u.id === "admin-hosam-supervisor" || u.id === "admin_hos098sam") return true;
+  if (isAdminEmailServer(em) || em === "almtflsft@gmail.com" || u.id === "admin-hosam-supervisor" || u.id === "admin_hos098sam") return true;
   if (em.endsWith("@al-motafalsifa.edu") || em.endsWith("@al-motafalsifa.internal")) return true;
   if (knownIds && knownIds.has(String(u.id))) return true;
   return false;
@@ -196,296 +197,194 @@ let cachedDiskSettings: any | null = null;
 const compressedImageCache = new Map<string, string>();
 
 // ============================================================================
-// 1. FIREBASE ADMIN & REST HELPERS (Safe Singleton)
+// 1. SUPABASE CLOUD REST HELPERS & SERVER PERSISTENCE
 // ============================================================================
 
-let adminApp: ReturnType<typeof initAdminApp> | null = null;
-let adminHasValidServiceAccount = false;
+export const SUPABASE_CONFIG_FILE = path.join(DATA_DIR, "supabase_config.json");
+export const ADMIN_CREDENTIALS_FILE = path.join(DATA_DIR, "admin_credentials.json");
 
-export function hasAdminServiceAccount(): boolean {
-  return adminHasValidServiceAccount;
+export function normalizeSupabaseServerUrl(raw: string): string {
+  let clean = String(raw || "").trim().replace(/^["']|["']$/g, "").trim();
+  clean = clean.replace(/^(?:VITE_SUPABASE_URL|SUPABASE_URL)\s*[=:\s]\s*/i, "").trim();
+  const urlMatch = clean.match(/https?:\/\/[^\s"']+/i);
+  if (urlMatch) clean = urlMatch[0];
+  return clean.replace(/\/+$/, "");
 }
 
-export function initFirebaseAdmin() {
-  if (adminApp) return adminApp;
-  if (getAdminApps().length > 0) {
-    adminApp = getAdminApps()[0];
-    return adminApp;
+export function normalizeSupabaseServerKey(raw: string): string {
+  let clean = String(raw || "").trim().replace(/^["']|["']$/g, "").trim();
+  clean = clean.replace(/^(?:VITE_SUPABASE_[A-Z_]+|SUPABASE_[A-Z_]+|VITE_SUP[A-Z_]*)\s*[=:\s]\s*/i, "").trim();
+  if (/\s/.test(clean)) {
+    const match = clean.split(/\s+/).find((t) => /^(eyJ|sb_publishable_|sb_secret_)/i.test(t));
+    if (match) clean = match.trim();
   }
+  return clean;
+}
 
-  const serviceAccountKey = process.env.FIREBASE_SERVICE_ACCOUNT;
-  if (serviceAccountKey) {
-    try {
-      const parsedKey = JSON.parse(serviceAccountKey);
-      adminApp = initAdminApp({
-        credential: cert(parsedKey),
-        projectId: parsedKey.project_id || "gen-lang-client-0904615606",
-      });
-      adminHasValidServiceAccount = true;
-      console.log("✅ [Firebase Admin] Successfully initialized with service account credentials.");
-      return adminApp;
-    } catch (e) {
-      console.warn("Could not parse FIREBASE_SERVICE_ACCOUNT JSON:", e);
-    }
-  }
-
-  // Without a valid service account cert, initialize strictly with projectId
-  // (Do NOT use applicationDefault() in Cloud Run to prevent gRPC 7 PERMISSION_DENIED errors)
+function readRuntimeSupabaseConfig(): { url: string; anonKey: string } {
   try {
-    adminApp = initAdminApp({
-      projectId: process.env.VITE_FIREBASE_PROJECT_ID || "gen-lang-client-0904615606",
-    });
-    adminHasValidServiceAccount = false;
-    return adminApp;
-  } catch (err: any) {
-    console.warn("Could not init fallback Firebase Admin app:", err?.message);
-    return null;
-  }
-}
-
-/**
- * Safely get Firestore instance. Returns null if valid service account credentials
- * are not present, preventing unauthenticated gRPC calls from failing with PERMISSION_DENIED.
- */
-export function getSafeFirestore() {
-  if (!hasAdminServiceAccount()) {
-    return null;
-  }
-  const inst = initFirebaseAdmin();
-  return inst ? getFirestore(inst) : null;
-}
-
-// ----------------------------------------------------------------------------
-// Firestore REST API fallback (Uses Web API Key for reliable document reads)
-// ----------------------------------------------------------------------------
-const FIREBASE_API_KEY = process.env.VITE_FIREBASE_API_KEY || "AIzaSyCMQ8OcpADlcfQTuGiCez1C6snFwYyAGVU";
-const FIREBASE_PROJECT_ID = process.env.VITE_FIREBASE_PROJECT_ID || "gen-lang-client-0904615606";
-
-export function unwrapFirestoreValue(val: any): any {
-  if (!val) return null;
-  if ("stringValue" in val) return val.stringValue;
-  if ("integerValue" in val) return Number(val.integerValue);
-  if ("doubleValue" in val) return Number(val.doubleValue);
-  if ("booleanValue" in val) return val.booleanValue;
-  if ("mapValue" in val) {
-    const res: Record<string, any> = {};
-    for (const [k, v] of Object.entries(val.mapValue.fields || {})) {
-      res[k] = unwrapFirestoreValue(v);
+    if (fs.existsSync(SUPABASE_CONFIG_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(SUPABASE_CONFIG_FILE, "utf8"));
+      if (raw && typeof raw === "object") {
+        return {
+          url: normalizeSupabaseServerUrl(String(raw.url || "")),
+          anonKey: normalizeSupabaseServerKey(String(raw.anonKey || "")),
+        };
+      }
     }
-    return res;
-  }
-  if ("arrayValue" in val) {
-    return (val.arrayValue.values || []).map(unwrapFirestoreValue);
-  }
+  } catch {}
+  return { url: "", anonKey: "" };
+}
+
+export function getSupabaseServerConfig(): { url: string; anonKey: string; serviceRoleKey: string; key: string } {
+  const runtime = readRuntimeSupabaseConfig();
+  const url = normalizeSupabaseServerUrl(process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || runtime.url || "");
+  const anonKey = normalizeSupabaseServerKey(process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || runtime.anonKey || "");
+  const serviceRoleKey = normalizeSupabaseServerKey(process.env.SUPABASE_SERVICE_ROLE_KEY || "");
+  return {
+    url,
+    anonKey,
+    serviceRoleKey,
+    key: serviceRoleKey || anonKey,
+  };
+}
+
+function getSupabaseServerKey(): string {
+  return getSupabaseServerConfig().key;
+}
+
+function readClaimedAdminCredentials(): { email: string; passwordHash: string; updatedAt: string } | null {
+  try {
+    if (fs.existsSync(ADMIN_CREDENTIALS_FILE)) {
+      const raw = JSON.parse(fs.readFileSync(ADMIN_CREDENTIALS_FILE, "utf8"));
+      if (raw && typeof raw === "object" && String(raw.passwordHash || "").startsWith("scrypt$")) {
+        return {
+          email: String(raw.email || "ho1029ssam@gmail.com").trim().toLowerCase(),
+          passwordHash: String(raw.passwordHash).trim(),
+          updatedAt: String(raw.updatedAt || ""),
+        };
+      }
+    }
+  } catch {}
   return null;
 }
 
-export function wrapFirestoreValue(val: any): any {
-  if (val === null || val === undefined) return { nullValue: null };
-  if (typeof val === "boolean") return { booleanValue: val };
-  if (typeof val === "number") return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
-  if (typeof val === "string") return { stringValue: val };
-  if (Array.isArray(val)) return { arrayValue: { values: val.map(wrapFirestoreValue) } };
-  if (typeof val === "object") {
-    const fields: Record<string, any> = {};
-    for (const [k, v] of Object.entries(val)) {
-      if (v !== undefined) fields[k] = wrapFirestoreValue(v);
-    }
-    return { mapValue: { fields } };
-  }
-  return { stringValue: String(val) };
+function hasClaimedAdminCredentials(): boolean {
+  if (String(process.env.ADMIN_MASTER_PASSWORD || "").trim().length > 0) return true;
+  if (readClaimedAdminCredentials()) return true;
+  try {
+    const diskUsers = readDiskUsers();
+    const hasAdminWithHash = diskUsers.some(
+      (u: any) => u && (u.role === "admin" || isAdminEmailServer(u.email)) && String(u.password || "").startsWith("scrypt$")
+    );
+    if (hasAdminWithHash) return true;
+  } catch {}
+  return false;
 }
 
-const MAX_USERS_PER_FIRESTORE_CHUNK = 500;
-
-export async function syncToFirestoreRest(docName: string, data: any, idToken?: string): Promise<boolean> {
+export async function syncToCloudRest(docName: string, data: any): Promise<boolean> {
   try {
-    // 1. If Firebase Admin Service Account is available, use Admin SDK (bypasses client security rules cleanly)
-    const safeDb = getSafeFirestore();
-    if (safeDb) {
-      if (docName === "users" && Array.isArray(data)) {
-        const chunks: any[][] = [];
-        for (let i = 0; i < data.length; i += MAX_USERS_PER_FIRESTORE_CHUNK) {
-          chunks.push(data.slice(i, i + MAX_USERS_PER_FIRESTORE_CHUNK));
-        }
-        if (chunks.length === 0) chunks.push([]);
-        const totalChunks = chunks.length;
-        const nowIso = new Date().toISOString();
-        for (let idx = 0; idx < chunks.length; idx++) {
-          await safeDb.collection("al_motafalsifa_data").doc(`users_chunk_${idx + 1}`).set({
-            chunkIndex: idx + 1,
-            totalChunks,
-            count: chunks[idx].length,
-            data: chunks[idx],
-            updatedAt: nowIso,
-          }).catch(() => {});
-        }
-        await safeDb.collection("al_motafalsifa_data").doc("users").set({
-          isSharded: true,
-          maxPerChunk: MAX_USERS_PER_FIRESTORE_CHUNK,
-          totalChunks,
-          totalUsers: data.length,
-          chunkKeys: chunks.map((_, i) => `users_chunk_${i + 1}`),
-          data: chunks[0] || [],
-          updatedAt: nowIso,
-        });
-        return true;
-      }
+    const { url, key } = getSupabaseServerConfig();
+    if (!url || !key) return false;
 
-      await safeDb.collection("al_motafalsifa_data").doc(docName).set({
-        data,
-        updatedAt: new Date().toISOString(),
-      });
-      return true;
-    }
+    const payload =
+      docName === "users" && Array.isArray(data)
+        ? data.map((u: any) => {
+            if (!u || typeof u !== "object") return u;
+            const copy = { ...u };
+            delete copy.password;
+            return copy;
+          })
+        : data;
 
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (idToken) {
-      headers["Authorization"] = `Bearer ${idToken}`;
-    }
-
-    // Automatic sharding for 'users' so no single Firestore document ever exceeds 1MB (max 500 students per chunk)
-    // SECURITY: Strip plaintext passwords before writing to cloud Firestore documents
-    if (docName === "users" && Array.isArray(data)) {
-      const sanitizedCloudUsers = data.map((u: any) => {
-        if (!u || typeof u !== "object") return u;
-        const copy = { ...u };
-        delete copy.password;
-        return copy;
-      });
-      const chunks: any[][] = [];
-      for (let i = 0; i < sanitizedCloudUsers.length; i += MAX_USERS_PER_FIRESTORE_CHUNK) {
-        chunks.push(sanitizedCloudUsers.slice(i, i + MAX_USERS_PER_FIRESTORE_CHUNK));
-      }
-      if (chunks.length === 0) chunks.push([]);
-      const totalChunks = chunks.length;
-      const nowIso = new Date().toISOString();
-
-      for (let idx = 0; idx < chunks.length; idx++) {
-        const chunkDocName = `users_chunk_${idx + 1}`;
-        const chunkUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/al_motafalsifa_data/${chunkDocName}?key=${FIREBASE_API_KEY}`;
-        await axios.patch(
-          chunkUrl,
-          {
-            fields: {
-              chunkIndex: { integerValue: String(idx + 1) },
-              totalChunks: { integerValue: String(totalChunks) },
-              count: { integerValue: String(chunks[idx].length) },
-              data: wrapFirestoreValue(chunks[idx]),
-              updatedAt: { stringValue: nowIso },
-            },
-          },
-          { headers, timeout: 8000 }
-        ).catch(() => {});
-      }
-
-      const firstChunk = chunks[0] || [];
-      const manifestUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/al_motafalsifa_data/users?key=${FIREBASE_API_KEY}`;
-      const res = await axios.patch(
-        manifestUrl,
-        {
-          fields: {
-            isSharded: { booleanValue: true },
-            maxPerChunk: { integerValue: String(MAX_USERS_PER_FIRESTORE_CHUNK) },
-            totalChunks: { integerValue: String(totalChunks) },
-            totalUsers: { integerValue: String(sanitizedCloudUsers.length) },
-            chunkKeys: wrapFirestoreValue(chunks.map((_, i) => `users_chunk_${i + 1}`)),
-            data: wrapFirestoreValue(firstChunk),
-            updatedAt: { stringValue: nowIso },
-          },
-        },
-        { headers, timeout: 8000 }
-      );
-      return res.status >= 200 && res.status < 300;
-    }
-
-    const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/al_motafalsifa_data/${docName}?key=${FIREBASE_API_KEY}`;
-    const payload = {
-      fields: {
-        data: wrapFirestoreValue(data),
-        updatedAt: { stringValue: new Date().toISOString() },
+    const res = await fetch(`${url}/rest/v1/platform_store?on_conflict=key`, {
+      method: "POST",
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+        Prefer: "resolution=merge-duplicates",
       },
-    };
-    let res: any;
-    try {
-      res = await axios.patch(url, payload, {
-        headers,
-        timeout: 8000,
-      });
-    } catch (patchErr: any) {
-      if (patchErr?.response?.status === 404) {
-        const createUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/al_motafalsifa_data?documentId=${docName}&key=${FIREBASE_API_KEY}`;
-        res = await axios.post(createUrl, payload, {
-          headers,
-          timeout: 8000,
-        });
-      } else {
-        throw patchErr;
-      }
-    }
-    return res.status >= 200 && res.status < 300;
-  } catch (err: any) {
-    const status = err?.response?.status;
-    if (status === 403 || status === 401 || status === 404 || String(err?.message || "").includes("403") || String(err?.message || "").includes("404")) {
-      return false;
-    }
-    console.debug(`[Firestore REST Sync] Notice for ${docName}:`, err?.message || err);
+      body: JSON.stringify({
+        key: docName,
+        data: payload,
+        updated_at: new Date().toISOString(),
+      }),
+    });
+    return res.ok;
+  } catch {
     return false;
   }
 }
 
-export async function fetchPlatformUsersFromFirestore(): Promise<any[]> {
+export async function fetchCloudDocData(docName: string): Promise<any | null> {
   try {
-    const userMap = new Map<string, any>();
-    let totalChunks = 1;
-
-    const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/al_motafalsifa_data/users?key=${FIREBASE_API_KEY}`;
-    const res = await fetch(url);
-    if (res.ok) {
-      const data = await res.json();
-      const tc = Number(data?.fields?.totalChunks?.integerValue || 1);
-      if (tc > 1) totalChunks = tc;
-      const rawArray = data?.fields?.data?.arrayValue?.values || [];
-      rawArray.map(unwrapFirestoreValue).filter(Boolean).forEach((u: any) => {
-        if (u?.id) userMap.set(u.id, u);
-      });
+    const { url, key } = getSupabaseServerConfig();
+    if (!url || !key) return null;
+    const res = await fetch(
+      `${url}/rest/v1/platform_store?key=eq.${encodeURIComponent(docName)}&select=data&limit=1`,
+      {
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
+        },
+      }
+    );
+    if (!res.ok) return null;
+    const rows = await res.json();
+    if (Array.isArray(rows) && rows[0]) {
+      if (rows[0].data !== undefined) return rows[0].data;
+      if (rows[0].value !== undefined) return rows[0].value;
     }
-
-    for (let idx = 1; idx <= Math.max(totalChunks, 4); idx++) {
-      try {
-        const chunkUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/al_motafalsifa_data/users_chunk_${idx}?key=${FIREBASE_API_KEY}`;
-        const cRes = await fetch(chunkUrl);
-        if (cRes.ok) {
-          const cData = await cRes.json();
-          const cArr = cData?.fields?.data?.arrayValue?.values || [];
-          cArr.map(unwrapFirestoreValue).filter(Boolean).forEach((u: any) => {
-            if (u?.id) userMap.set(u.id, u);
-          });
-        }
-      } catch {}
-    }
-
-    return Array.from(userMap.values());
+    return null;
   } catch {
-    return [];
+    return null;
   }
 }
 
-export async function fetchUsersFromDirectUsersCollection(knownIds?: Set<string>): Promise<any[]> {
+export async function fetchPlatformUsersFromCloud(): Promise<any[]> {
   try {
-    const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/users?pageSize=300&key=${FIREBASE_API_KEY}`;
-    const res = await fetch(url);
-    if (!res.ok) return [];
-    const data = await res.json();
-    const rawDocs = data?.documents || [];
-    return rawDocs.map((doc: any) => {
-      const id = doc.name ? doc.name.split("/").pop() : "";
-      const fields: Record<string, any> = { id };
-      for (const [k, v] of Object.entries(doc.fields || {})) {
-        fields[k] = unwrapFirestoreValue(v);
+    const { url, key } = getSupabaseServerConfig();
+    if (!url || !key) return [];
+    const res = await fetch(`${url}/rest/v1/platform_users?select=*`, {
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+      },
+    });
+    if (res.ok) {
+      const rows = await res.json();
+      if (Array.isArray(rows) && rows.length > 0) {
+        return rows.map((r: any) => {
+          const profile = r.profile_data && typeof r.profile_data === "object"
+            ? r.profile_data
+            : r.profile && typeof r.profile === "object"
+            ? r.profile
+            : {};
+          return {
+            ...profile,
+            id: r.id,
+            uid: r.auth_uid || profile.uid || r.id,
+            name: r.name || profile.name || "",
+            email: r.email || profile.email || "",
+            phone: r.phone || profile.phone || "",
+            parentPhone: r.parent_phone || profile.parentPhone || "",
+            role: r.role || profile.role || "student",
+            status: r.status || profile.status || "active",
+            schoolYear: r.school_year || profile.schoolYear || "الصف الأول الثانوي",
+            walletBalance: Number(r.wallet_balance ?? profile.walletBalance ?? 0),
+            enrolledCourseIds: Array.isArray(r.enrolled_course_ids)
+              ? r.enrolled_course_ids
+              : Array.isArray(profile.enrolledCourseIds)
+              ? profile.enrolledCourseIds
+              : [],
+            platform: "al_motafalsifa",
+          };
+        });
       }
-      return fields;
-    }).filter((u: any) => Boolean(u) && !isForeignQalbUser(u) && isBelongingToMotafalsifa(u, knownIds));
+    }
+    const storeUsers = await fetchCloudDocData("users");
+    return Array.isArray(storeUsers) ? storeUsers : [];
   } catch {
     return [];
   }
@@ -530,81 +429,9 @@ export async function findUserByPhoneOrEmail(identifier: string): Promise<{
     }
   } catch {}
 
-  // 2. If admin credentials genuinely exist, query Firestore directly (filtered to Al-Motafalsifa)
-  const safeDb = getSafeFirestore();
-  if (safeDb) {
-    try {
-      if (isEmail) {
-        const snap = await safeDb.collection("users").where("email", "==", targetEmail).limit(5).get();
-        for (const doc of snap.docs) {
-          const d = { id: doc.id, ...doc.data() } as any;
-          if (!isForeignQalbUser(d) && isBelongingToMotafalsifa(d)) {
-            return { name: d.name || d.firstName || "طالب", phone: d.phone || "", email: d.email || targetEmail, ...d };
-          }
-        }
-      } else {
-        const snap = await safeDb.collection("users").where("phone", "==", clean).limit(5).get();
-        for (const doc of snap.docs) {
-          const d = { id: doc.id, ...doc.data() } as any;
-          if (!isForeignQalbUser(d) && isBelongingToMotafalsifa(d)) {
-            return { name: d.name || d.firstName || "طالب", phone: d.phone || clean, email: d.email || "", ...d };
-          }
-        }
-        if (cleanDigits.length >= 10) {
-          const snap2 = await safeDb.collection("users").where("phone", "==", cleanDigits).limit(5).get();
-          for (const doc of snap2.docs) {
-            const d = { id: doc.id, ...doc.data() } as any;
-            if (!isForeignQalbUser(d) && isBelongingToMotafalsifa(d)) {
-              return { name: d.name || d.firstName || "طالب", phone: d.phone || clean, email: d.email || "", ...d };
-            }
-          }
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  // 3. Query Firestore direct 'users' collection via REST API (strictly isolated to Al-Motafalsifa)
+  // 2. Query Supabase Cloud users if configured
   try {
-    const knownIds = new Set(readDiskUsers().map((u: any) => String(u.id)));
-    const directUsers = await fetchUsersFromDirectUsersCollection(knownIds);
-    for (const u of directUsers) {
-      if (!u || isForeignQalbUser(u)) continue;
-      const uEmail = (u.email || "").trim().toLowerCase();
-      const uPhone = (u.phone || "").trim();
-
-      if (isEmail) {
-        if (uEmail === targetEmail) {
-          return {
-            id: u.id || `u_${Date.now()}`,
-            name: u.name || "طالب",
-            phone: uPhone,
-            email: uEmail,
-            role: u.role || "student",
-            ...u,
-          };
-        }
-      } else {
-        if (matchesPhone(clean, uPhone) || (u.nationalId && u.nationalId.trim() === clean)) {
-          return {
-            id: u.id || `u_${Date.now()}`,
-            name: u.name || "طالب",
-            phone: uPhone || clean,
-            email: uEmail,
-            role: u.role || "student",
-            ...u,
-          };
-        }
-      }
-    }
-  } catch {
-    // ignore
-  }
-
-  // 3. Query al_motafalsifa_data/users via REST API
-  try {
-    const users = await fetchPlatformUsersFromFirestore();
+    const users = await fetchPlatformUsersFromCloud();
     for (const u of users) {
       if (!u) continue;
       const uEmail = (u.email || "").trim().toLowerCase();
@@ -613,15 +440,15 @@ export async function findUserByPhoneOrEmail(identifier: string): Promise<{
       if (isEmail) {
         if (uEmail === targetEmail) {
           let resolvedPhone = uPhone;
-          if (!resolvedPhone && targetEmail === "hos098sam@gmail.com") {
+          if (!resolvedPhone && isAdminEmailServer(targetEmail)) {
             resolvedPhone = "01040672314";
           }
           return {
             id: u.id || u.uid || `u_${Date.now()}`,
-            name: u.name || (targetEmail === "hos098sam@gmail.com" ? "إدارة المنصة" : "طالب"),
+            name: u.name || (isAdminEmailServer(targetEmail) ? "إدارة المنصة" : "طالب"),
             phone: resolvedPhone,
             email: u.email || targetEmail,
-            role: u.role || (targetEmail === "hos098sam@gmail.com" ? "admin" : "student"),
+            role: u.role || (isAdminEmailServer(targetEmail) ? "admin" : "student"),
             ...u,
           };
         }
@@ -643,12 +470,12 @@ export async function findUserByPhoneOrEmail(identifier: string): Promise<{
   }
 
   // 4. Fallback for supervisor/admin and owner teacher
-  if (targetEmail === "hos098sam@gmail.com") {
+  if (isAdminEmailServer(targetEmail)) {
     return {
-      id: "admin_hos098sam",
+      id: "admin-hosam-supervisor",
       name: "إدارة المنصة",
       phone: "01040672314",
-      email: "hos098sam@gmail.com",
+      email: targetEmail,
       role: "admin",
     };
   }
@@ -666,7 +493,7 @@ export async function findUserByPhoneOrEmail(identifier: string): Promise<{
   }
   if (cleanDigits === "01040672314" || cleanDigits === "201040672314") {
     return {
-      id: "admin_hos098sam",
+      id: "admin-hosam-supervisor",
       name: "إدارة المنصة",
       phone: "01040672314",
       email: "hos098sam@gmail.com",
@@ -704,7 +531,7 @@ export const BAC_SYSTEM_INSTRUCTION = `
 // ============================================================================
 
 export interface AuthenticatedRequest extends express.Request {
-  user?: DecodedIdToken | { uid: string; email?: string; name?: string; role?: string; isAssistant?: boolean; admin?: boolean; phone_number?: string };
+  user?: { uid: string; email?: string; name?: string; role?: string; isAssistant?: boolean; admin?: boolean; phone_number?: string; [key: string]: any };
 }
 
 interface RateLimitRecord {
@@ -749,9 +576,7 @@ export function rateLimiter(limit: number, windowMs: number) {
 // Strict CORS: No '*' for sensitive APIs; uses ALLOWED_ORIGIN env or platform domains
 const defaultAllowedOrigins = [
   "https://motafalsifa.vercel.app",
-  "https://al-motafalsifa.firebaseapp.com",
-  "https://gen-lang-client-0904615606.firebaseapp.com",
-  "https://gen-lang-client-0904615606.web.app",
+  "https://sozan.pages.dev",
 ];
 
 function getCorsOrigin(originHeader?: string): string | null {
@@ -780,8 +605,6 @@ function getCorsOrigin(originHeader?: string): string | null {
 
   if (
     originHeader.endsWith(".run.app") ||
-    originHeader.endsWith(".web.app") ||
-    originHeader.endsWith(".firebaseapp.com") ||
     originHeader.endsWith(".dpdns.org") ||
     originHeader.endsWith(".pages.dev") ||
     originHeader.endsWith(".netlify.app") ||
@@ -832,7 +655,7 @@ export function verifyServerAuthToken(token: string): any | null {
   }
 }
 
-const verifiedFbTokenCache = new Map<string, { user: any; expiresAt: number }>();
+const verifiedCloudTokenCache = new Map<string, { user: any; expiresAt: number }>();
 
 export function resolveAuthoritativeRoleForUser(uid?: string, email?: string, phone?: string, customClaimsRole?: string): { role: string; isAssistant: boolean; admin: boolean } {
   const cleanEmail = String(email || "").trim().toLowerCase();
@@ -897,59 +720,48 @@ export async function verifyBearerTokenStrict(token: string): Promise<any | null
     };
   }
 
-  // 2. Firebase Admin SDK ID Token verification
-  if (hasAdminServiceAccount()) {
-    try {
-      const adminInst = initFirebaseAdmin();
-      if (adminInst) {
-        const decoded = await getAuth(adminInst).verifyIdToken(token);
-        const authz = resolveAuthoritativeRoleForUser(decoded.uid, decoded.email, decoded.phone_number, (decoded as any).role);
-        return {
-          ...decoded,
-          role: authz.role,
-          admin: authz.admin || (decoded as any).admin === true,
-          isAssistant: authz.isAssistant,
-        };
-      }
-    } catch {}
-  }
-
-  // 3. Cached Identity Toolkit verification for Firebase Web ID tokens (2+ min cache)
+  // 2. Cached Supabase Auth verification (3 min cache)
   const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
-  const cached = verifiedFbTokenCache.get(tokenHash);
+  const cached = verifiedCloudTokenCache.get(tokenHash);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.user;
   }
 
-  try {
-    const restRes = await axios.post(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${FIREBASE_API_KEY}`,
-      { idToken: token },
-      { timeout: 6000 }
-    );
-    const fbUser = restRes.data?.users?.[0];
-    if (fbUser && fbUser.localId) {
-      let customRole = "";
-      try {
-        if (fbUser.customAttributes) {
-          customRole = JSON.parse(fbUser.customAttributes || "{}").role || "";
+  const sbCfg = getSupabaseServerConfig();
+  if (sbCfg.url && sbCfg.key) {
+    try {
+      const sbRes = await fetch(`${sbCfg.url}/auth/v1/user`, {
+        headers: {
+          apikey: sbCfg.key,
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (sbRes.ok) {
+        const sbUser: any = await sbRes.json();
+        if (sbUser && sbUser.id) {
+          const metaRole = String(sbUser.user_metadata?.role || sbUser.app_metadata?.role || "");
+          const authz = resolveAuthoritativeRoleForUser(
+            sbUser.id,
+            sbUser.email,
+            sbUser.phone || sbUser.user_metadata?.phone,
+            metaRole
+          );
+          const resolvedUser = {
+            uid: sbUser.id,
+            email: sbUser.email || "",
+            phone_number: sbUser.phone || sbUser.user_metadata?.phone || "",
+            name: sbUser.user_metadata?.name || "",
+            role: authz.role,
+            admin: authz.admin,
+            isAssistant: authz.isAssistant,
+          };
+          if (verifiedCloudTokenCache.size > 1000) verifiedCloudTokenCache.clear();
+          verifiedCloudTokenCache.set(tokenHash, { user: resolvedUser, expiresAt: Date.now() + 3 * 60 * 1000 });
+          return resolvedUser;
         }
-      } catch {}
-      const authz = resolveAuthoritativeRoleForUser(fbUser.localId, fbUser.email, fbUser.phoneNumber, customRole);
-      const resolvedUser = {
-        uid: fbUser.localId,
-        email: fbUser.email || "",
-        phone_number: fbUser.phoneNumber || "",
-        name: fbUser.displayName || "",
-        role: authz.role,
-        admin: authz.admin,
-        isAssistant: authz.isAssistant,
-      };
-      if (verifiedFbTokenCache.size > 1000) verifiedFbTokenCache.clear();
-      verifiedFbTokenCache.set(tokenHash, { user: resolvedUser, expiresAt: Date.now() + 3 * 60 * 1000 });
-      return resolvedUser;
-    }
-  } catch {}
+      }
+    } catch {}
+  }
 
   return null;
 }
@@ -962,8 +774,8 @@ export async function optionalAuthUser(req: express.Request): Promise<any | null
   return await verifyBearerTokenStrict(token);
 }
 
-// Verify Firebase ID Token / Server HMAC Token Middleware (Fail-Closed 401 + Active Session Guard)
-export async function verifyFirebaseToken(req: AuthenticatedRequest, res: express.Response, next: express.NextFunction) {
+// Verify Supabase Auth JWT / Server HMAC Token Middleware (Fail-Closed 401 + Active Session Guard)
+export async function verifyCloudAuthToken(req: AuthenticatedRequest, res: express.Response, next: express.NextFunction) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     return res.status(401).json({ error: "غير مصرح: رمز المصادقة مفقود. يرجى تسجيل الدخول أولاً." });
@@ -1048,7 +860,7 @@ export async function requireAdminOrSecret(req: AuthenticatedRequest, res: expre
     }
   }
 
-  // Check 2: Bearer token (Server HMAC OR Firebase Auth)
+  // Check 2: Bearer token (Server HMAC OR Supabase Auth)
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     return res.status(401).json({ error: "غير مصرح: يلزم تسجيل الدخول كمسؤول للمنصة." });
@@ -1704,7 +1516,7 @@ app.post("/api/auth/login-otp/request", rateLimiter(10, 60 * 1000), async (req, 
       foundUser?.role === "teacher" ||
       foundUser?.role === "assistant" ||
       foundUser?.isAssistant ||
-      rawInput.toLowerCase() === "hos098sam@gmail.com" ||
+      isAdminEmailServer(rawInput) ||
       rawInput.toLowerCase() === "almtflsft@gmail.com" ||
       rawInput.replace(/\D/g, "") === "01040672314"
     ) {
@@ -1760,25 +1572,6 @@ app.post("/api/auth/login-otp/request", rateLimiter(10, 60 * 1000), async (req, 
     };
 
     whatsappOtpSessionMap.set(sessionId, session);
-
-    // Also persist temporarily to Firestore only if valid service account exists
-    const safeDb = getSafeFirestore();
-    if (safeDb) {
-      try {
-        await safeDb.collection("otp_sessions").doc(sessionId).set({
-          phone: targetPhone,
-          email: targetEmail,
-          userId: targetUid,
-          otp,
-          purpose: "login",
-          expiresAt: session.expiresAt,
-          createdAt: session.createdAt,
-          attempts: 0,
-        });
-      } catch (dbErr) {
-        // ignore
-      }
-    }
 
     // Call WhatsApp Baileys service
     const sendResult = await sendOtpViaBaileys(targetPhone, otp);
@@ -1846,58 +1639,20 @@ app.post("/api/auth/login-otp/verify", rateLimiter(15, 60 * 1000), async (req, r
     session.verified = true;
     whatsappOtpSessionMap.delete(cleanSessionId);
 
-    const adminInst = initFirebaseAdmin();
-    const safeDb = getSafeFirestore();
     let userProfile: any = null;
-    let customToken: string | null = null;
-
+    const customToken: string | null = null;
     let targetUid = session.userId;
 
-    if (safeDb) {
-      if (targetUid) {
-        try {
-          const docSnap = await safeDb.collection("users").doc(targetUid).get();
-          if (docSnap.exists) {
-            userProfile = { id: docSnap.id, ...docSnap.data() };
-          }
-        } catch {}
-      }
-
-      if (!userProfile && session.phone) {
-        try {
-          const phoneSnap = await safeDb.collection("users").where("phone", "==", session.phone).limit(1).get();
-          if (!phoneSnap.empty) {
-            const doc = phoneSnap.docs[0];
-            targetUid = doc.id;
-            userProfile = { id: doc.id, ...doc.data() };
-          }
-        } catch {}
-      }
-
-      if (!userProfile && session.email) {
-        try {
-          const emailSnap = await safeDb.collection("users").where("email", "==", session.email).limit(1).get();
-          if (!emailSnap.empty) {
-            const doc = emailSnap.docs[0];
-            targetUid = doc.id;
-            userProfile = { id: doc.id, ...doc.data() };
-          }
-        } catch {}
-      }
-    }
-
-    // Fallback to platform users cache
-    if (!userProfile) {
-      const found = await findUserByPhoneOrEmail(session.phone || session.email);
-      if (found) {
-        userProfile = found;
-        targetUid = found.id;
-      }
+    // Lookup user in local disk / Supabase users cache
+    const found = await findUserByPhoneOrEmail(session.phone || session.email);
+    if (found) {
+      userProfile = found;
+      targetUid = found.id;
     }
 
     // If still not found, create a basic student user profile
     if (!userProfile) {
-      const isSuper = session.phone === "01040672314" || session.email === "hos098sam@gmail.com";
+      const isSuper = session.phone === "01040672314" || isAdminEmailServer(session.email);
       const fallbackUid = targetUid || `student_${Date.now()}_${Math.random().toString(36).substring(7)}`;
       userProfile = {
         id: fallbackUid,
@@ -1911,12 +1666,6 @@ app.post("/api/auth/login-otp/verify", rateLimiter(15, 60 * 1000), async (req, r
         registeredAt: new Date().toISOString().split("T")[0],
         emailVerified: true,
       };
-
-      if (safeDb) {
-        try {
-          await safeDb.collection("users").doc(fallbackUid).set(userProfile, { merge: true });
-        } catch {}
-      }
     }
 
     // Enforce student device binding and maximum 2 device changes per month
@@ -1954,30 +1703,7 @@ app.post("/api/auth/login-otp/verify", rateLimiter(15, 60 * 1000), async (req, r
         ? diskUsers.map((u: any) => (u.id === updatedProfile.id ? updatedProfile : u))
         : [updatedProfile, ...diskUsers];
       writeDiskUsers(updatedDisk);
-      if (safeDb && updatedProfile.id) {
-        safeDb.collection("users").doc(updatedProfile.id).set({
-          platform: "al_motafalsifa",
-          current_session_token: currentSessionToken,
-          activeSessionId: currentSessionToken,
-          device_fingerprint: updatedProfile.device_fingerprint || null,
-          currentDeviceId: updatedProfile.currentDeviceId || null,
-          currentDeviceName: updatedProfile.currentDeviceName || null,
-          deviceChangesHistory: updatedProfile.deviceChangesHistory || [],
-          lastLoginAt: updatedProfile.lastLoginAt,
-        }, { merge: true }).catch(() => {});
-      }
     } catch {}
-
-    // Generate Firebase Custom Token if Admin SDK has valid service account credentials
-    if (hasAdminServiceAccount() && adminInst && updatedProfile.id) {
-      try {
-        customToken = await getAuth(adminInst).createCustomToken(updatedProfile.id, {
-          role: updatedProfile.role || "student",
-        });
-      } catch (authErr: any) {
-        console.warn("Could not generate customToken:", authErr.message);
-      }
-    }
 
     const serverAuthToken = signServerAuthToken({
       uid: updatedProfile.id,
@@ -2031,8 +1757,8 @@ app.post("/api/auth/forgot-password-otp/request", rateLimiter(8, 60 * 1000), asy
       foundUser?.role === "teacher" ||
       foundUser?.role === "assistant" ||
       foundUser?.isAssistant ||
-      rawInput.toLowerCase() === "hos098sam@gmail.com" ||
-      rawRecoveryEmail === "hos098sam@gmail.com" ||
+      isAdminEmailServer(rawInput) ||
+      isAdminEmailServer(rawRecoveryEmail) ||
       rawInput.toLowerCase() === "almtflsft@gmail.com" ||
       rawRecoveryEmail === "almtflsft@gmail.com" ||
       rawInput.replace(/\D/g, "") === "01040672314"
@@ -2219,39 +1945,23 @@ app.post("/api/auth/reset-password", rateLimiter(8, 60 * 1000), async (req, res)
       return res.status(400).json({ error: "انتهت مهلة تعيين كلمة المرور. يرجى طلب كود استعادة جديد." });
     }
 
-    const adminInst = initFirebaseAdmin();
-    const safeDb = getSafeFirestore();
-    let passwordUpdated = false;
-
-    // 1. Update in Firebase Auth if Admin SDK has valid service account credentials
-    if (hasAdminServiceAccount() && adminInst && session.userId) {
+    // Update in Supabase Auth via Service Role Admin API if configured
+    const sbCfgForReset = getSupabaseServerConfig();
+    if (sbCfgForReset.url && sbCfgForReset.serviceRoleKey && session.userId) {
       try {
-        await getAuth(adminInst).updateUser(session.userId, {
-          password: cleanPassword,
-        });
-        passwordUpdated = true;
-        console.log(`✅ [Firebase Auth] Password updated for user ${session.userId}`);
-      } catch (authErr: any) {
-        console.warn("Could not update Firebase Auth user password via Admin SDK:", authErr.message);
-      }
-    }
-
-    // 2. Update in Firestore if service account is available
-    if (safeDb && session.userId) {
-      try {
-        await safeDb.collection("users").doc(session.userId).set(
-          {
-            updatedAt: FieldValue.serverTimestamp(),
-            lastPasswordReset: new Date().toISOString(),
+        await fetch(`${sbCfgForReset.url}/auth/v1/admin/users/${encodeURIComponent(session.userId)}`, {
+          method: "PUT",
+          headers: {
+            apikey: sbCfgForReset.serviceRoleKey,
+            Authorization: `Bearer ${sbCfgForReset.serviceRoleKey}`,
+            "Content-Type": "application/json",
           },
-          { merge: true }
-        );
-      } catch (dbErr) {
-        // ignore
-      }
+          body: JSON.stringify({ password: cleanPassword }),
+        });
+      } catch {}
     }
 
-    // 3. Also update password in local disk users store (ONLY for student accounts)
+    // Update password in local disk users store (ONLY for student accounts)
     try {
       const diskUsers = readDiskUsers();
       const targetProtected = diskUsers.find(
@@ -2273,13 +1983,14 @@ app.post("/api/auth/reset-password", rateLimiter(8, 60 * 1000), async (req, res)
         });
       }
 
+      const hashedPass = hashPasswordScrypt(cleanPassword);
       const updatedDisk = diskUsers.map((u: any) => {
         if (
           (session.userId && u.id === session.userId) ||
           (session.phone && u.phone && matchesPhone(u.phone, session.phone)) ||
           (session.email && u.email && u.email.toLowerCase() === session.email.toLowerCase())
         ) {
-          return { ...u, password: cleanPassword, lastPasswordReset: new Date().toISOString() };
+          return { ...u, password: hashedPass, lastPasswordReset: new Date().toISOString() };
         }
         return u;
       });
@@ -2395,21 +2106,6 @@ app.post("/api/admin/email-config", requireOwnerTeacherOrAdminOrSecret, async (r
       senderName: senderName ? String(senderName).trim() : "منصة المتفلسفة  التعليمية",
     });
 
-    const safeDb = getSafeFirestore();
-    if (safeDb) {
-      try {
-        await safeDb.collection("system_config").doc("email_recovery").set(
-          {
-            senderEmail: OFFICIAL_RECOVERY_EMAIL,
-            appPassword: cleanPass,
-            senderName: updated.senderName,
-            updatedAt: updated.updatedAt,
-          },
-          { merge: true }
-        );
-      } catch {}
-    }
-
     return res.json({
       success: true,
       senderEmail: OFFICIAL_RECOVERY_EMAIL,
@@ -2476,82 +2172,41 @@ app.post("/api/auth/parent-otp/request", rateLimiter(10, 60 * 1000), async (req,
 
     const cleanParentDigits = rawParentPhone.replace(/\D/g, "");
 
-    // 1. Search for associated student(s)
-    let matchedStudents: any[] = [];
-    const safeDb = getSafeFirestore();
+    // 1. Search for associated student(s) in diskUsers & Supabase cloud
+    const matchedStudents: any[] = [];
+    try {
+      const diskMatches = readDiskUsers().filter(
+        (u: any) =>
+          u &&
+          !isForeignQalbUser(u) &&
+          isBelongingToMotafalsifa(u) &&
+          (matchesPhone(u.parentPhone, rawParentPhone) ||
+            matchesPhone(u.fatherPhone, rawParentPhone) ||
+            matchesPhone(u.motherPhone, rawParentPhone) ||
+            matchesPhone(u.phone, rawParentPhone))
+      );
+      diskMatches.forEach((m: any) => {
+        if (!matchedStudents.some((s) => s.id === m.id)) matchedStudents.push(m);
+      });
 
-    if (safeDb) {
-      try {
-        const queries = [
-          safeDb.collection("users").where("parentPhone", "==", rawParentPhone).get(),
-          safeDb.collection("users").where("fatherPhone", "==", rawParentPhone).get(),
-          safeDb.collection("users").where("motherPhone", "==", rawParentPhone).get(),
-        ];
-        const snapshots = await Promise.all(queries);
-        for (const snap of snapshots) {
-          snap.docs.forEach((doc) => {
-            const data = { id: doc.id, ...doc.data() };
-            if (!isForeignQalbUser(data) && isBelongingToMotafalsifa(data) && !matchedStudents.some((s) => s.id === doc.id)) {
-              matchedStudents.push(data);
-            }
-          });
-        }
-      } catch (dbErr) {
-        console.warn("Firestore parent lookup error:", dbErr);
-      }
-    }
-
-    // Fallback: check disk users + direct REST users collection (Al-Motafalsifa only)
-    if (matchedStudents.length === 0) {
-      try {
-        const diskMatches = readDiskUsers().filter(
-          (u: any) =>
+      if (matchedStudents.length === 0) {
+        const cloudUsers = await fetchPlatformUsersFromCloud();
+        cloudUsers.forEach((u: any) => {
+          if (
             u &&
             !isForeignQalbUser(u) &&
             isBelongingToMotafalsifa(u) &&
             (matchesPhone(u.parentPhone, rawParentPhone) ||
               matchesPhone(u.fatherPhone, rawParentPhone) ||
               matchesPhone(u.motherPhone, rawParentPhone) ||
-              matchesPhone(u.phone, rawParentPhone))
-        );
-        diskMatches.forEach((m: any) => {
-          if (!matchedStudents.some((s) => s.id === m.id)) matchedStudents.push(m);
-        });
-        const allUsers = await fetchUsersFromDirectUsersCollection();
-        const matches = allUsers.filter(
-          (u: any) =>
-            u &&
-            !isForeignQalbUser(u) &&
-            isBelongingToMotafalsifa(u) &&
-            (matchesPhone(u.parentPhone, rawParentPhone) ||
-              matchesPhone(u.fatherPhone, rawParentPhone) ||
-              matchesPhone(u.motherPhone, rawParentPhone) ||
-              matchesPhone(u.phone, rawParentPhone))
-        );
-        matches.forEach((m) => {
-          if (!matchedStudents.some((s) => s.id === m.id)) {
-            matchedStudents.push(m);
+              matchesPhone(u.phone, rawParentPhone)) &&
+            !matchedStudents.some((s) => s.id === u.id)
+          ) {
+            matchedStudents.push(u);
           }
         });
-      } catch (restErr) {
-        console.warn("REST users lookup fallback warning:", restErr);
       }
-    }
-
-    // If specific student ID was passed, make sure that student belongs to Al-Motafalsifa
-    if (studentId && !matchedStudents.some((s) => s.id === studentId)) {
-      if (safeDb) {
-        try {
-          const sDoc = await safeDb.collection("users").doc(studentId).get();
-          if (sDoc.exists) {
-            const d = { id: sDoc.id, ...sDoc.data() };
-            if (!isForeignQalbUser(d) && isBelongingToMotafalsifa(d)) {
-              matchedStudents.unshift(d);
-            }
-          }
-        } catch {}
-      }
-    }
+    } catch {}
 
     // Check if any registered student exists for this guardian phone
     if (matchedStudents.length === 0) {
@@ -2674,26 +2329,23 @@ app.post("/api/auth/parent-otp/verify", rateLimiter(15, 60 * 1000), async (req, 
     session.verified = true;
     whatsappOtpSessionMap.delete(cleanSessionId);
 
-    const safeDb = getSafeFirestore();
     const verifiedTimestamp = new Date().toISOString();
 
-    // 1. Update matched students in Firestore with guardianVerified fields
-    if (safeDb && session.studentIds && session.studentIds.length > 0) {
-      for (const stId of session.studentIds) {
-        try {
-          await safeDb.collection("users").doc(stId).set(
-            {
+    // Update matched students on disk with guardianVerified fields
+    if (session.studentIds && session.studentIds.length > 0) {
+      const diskUsers = readDiskUsers();
+      const updatedDisk = diskUsers.map((u: any) =>
+        u && session.studentIds?.includes(u.id)
+          ? {
+              ...u,
               guardianVerified: true,
               guardianVerifiedPhone: session.phone,
               guardianVerifiedAt: verifiedTimestamp,
-              updatedAt: FieldValue.serverTimestamp(),
-            },
-            { merge: true }
-          );
-        } catch (dbErr) {
-          console.warn("Could not update student guardianVerified status in Firestore:", dbErr);
-        }
-      }
+              updatedAt: verifiedTimestamp,
+            }
+          : u
+      );
+      writeDiskUsers(updatedDisk);
     }
 
     // 2. Prepare verified parent user object
@@ -2759,30 +2411,10 @@ app.post("/api/auth/parent-login", rateLimiter(12, 60 * 1000), async (req, res) 
       }
     }
 
-    const safeDb = getSafeFirestore();
-    if (matchedMap.size === 0 && safeDb) {
-      try {
-        const queries = [
-          safeDb.collection("users").where("parentPhone", "==", rawPhone).get(),
-          safeDb.collection("users").where("fatherPhone", "==", rawPhone).get(),
-          safeDb.collection("users").where("motherPhone", "==", rawPhone).get(),
-        ];
-        const snaps = await Promise.all(queries);
-        for (const snap of snaps) {
-          snap.docs.forEach((d) => {
-            const data = { id: d.id, ...d.data() };
-            if (!isForeignQalbUser(data) && isBelongingToMotafalsifa(data)) {
-              matchedMap.set(String(d.id), data);
-            }
-          });
-        }
-      } catch {}
-    }
-
     if (matchedMap.size === 0) {
       try {
-        const directUsers = await fetchUsersFromDirectUsersCollection();
-        for (const u of directUsers) {
+        const cloudUsers = await fetchPlatformUsersFromCloud();
+        for (const u of cloudUsers) {
           if (!u || isForeignQalbUser(u) || !isBelongingToMotafalsifa(u)) continue;
           if (
             matchesPhone(u.parentPhone || "", rawPhone) ||
@@ -3030,12 +2662,6 @@ app.post("/api/whatsapp/meta-config", requireAdminOrSecret, async (req, res) => 
     const { token, phoneNumberId, wabaId, templateName, clear } = req.body || {};
     if (clear) {
       whatsappManager.clearMetaConfig();
-      const safeDb = getSafeFirestore();
-      if (safeDb) {
-        try {
-          await safeDb.collection("system_config").doc("whatsapp_meta").delete();
-        } catch {}
-      }
       const status = whatsappManager.getStatus();
       return res.json({
         success: true,
@@ -3050,24 +2676,6 @@ app.post("/api/whatsapp/meta-config", requireAdminOrSecret, async (req, res) => 
       wabaId: wabaId !== undefined ? String(wabaId).trim() : undefined,
       templateName: templateName !== undefined ? String(templateName).trim() : undefined,
     });
-
-    const safeDb = getSafeFirestore();
-    if (safeDb) {
-      try {
-        await safeDb.collection("system_config").doc("whatsapp_meta").set(
-          {
-            token: token !== undefined ? String(token).trim() : "",
-            phoneNumberId: phoneNumberId !== undefined ? String(phoneNumberId).trim() : "",
-            wabaId: wabaId !== undefined ? String(wabaId).trim() : "",
-            templateName: templateName !== undefined ? String(templateName).trim() : "",
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        );
-      } catch (e) {
-        console.warn("Could not persist Meta config to Firestore:", e);
-      }
-    }
 
     const status = whatsappManager.getStatus();
     return res.json({
@@ -3208,7 +2816,7 @@ app.post("/api/whatsapp/send-student-report", requireAdminOrSecret, async (req, 
 // ----------------------------------------------------------------------------
 // API: Admin Set User Role & Custom Claims (Admin Only)
 // ----------------------------------------------------------------------------
-app.post("/api/admin/set-role", verifyFirebaseToken, requireAdmin, async (req: AuthenticatedRequest, res) => {
+app.post("/api/admin/set-role", verifyCloudAuthToken, requireAdmin, async (req: AuthenticatedRequest, res) => {
   try {
     const { targetUid, role } = req.body;
     if (!targetUid || !role) {
@@ -3220,25 +2828,11 @@ app.post("/api/admin/set-role", verifyFirebaseToken, requireAdmin, async (req: A
       return res.status(400).json({ error: "Invalid role specified." });
     }
 
-    const adminInst = initFirebaseAdmin();
-    if (hasAdminServiceAccount() && adminInst) {
-      try {
-        await getAuth(adminInst).setCustomUserClaims(targetUid, {
-          role,
-          admin: role === "admin",
-        });
-      } catch (e) {}
-    }
-
-    const safeDb = getSafeFirestore();
-    if (safeDb) {
-      try {
-        await safeDb.collection("users").doc(targetUid).update({
-          role,
-          updatedAt: FieldValue.serverTimestamp(),
-        });
-      } catch (e) {}
-    }
+    const diskUsers = readDiskUsers();
+    const updatedUsers = diskUsers.map((u: any) =>
+      u && u.id === targetUid ? { ...u, role, updatedAt: new Date().toISOString() } : u
+    );
+    writeDiskUsers(updatedUsers);
 
     res.json({ success: true, message: `تم تحديث صلاحيات المستخدم بنجاح إلى: ${role}` });
   } catch (err: any) {
@@ -3287,30 +2881,15 @@ app.post("/api/admin/bootstrap-admin", async (req: AuthenticatedRequest, res) =>
       });
     }
 
-    const adminInst = initFirebaseAdmin();
-    if (hasAdminServiceAccount() && adminInst) {
-      try {
-        await getAuth(adminInst).setCustomUserClaims(targetUid, {
-          admin: true,
-          role: "admin",
-        });
-      } catch (e) {}
-    }
-
-    const safeDb = getSafeFirestore();
-    if (safeDb) {
-      try {
-        await safeDb.collection("users").doc(targetUid).set({
-          role: "admin",
-          status: "active",
-          updatedAt: FieldValue.serverTimestamp(),
-        }, { merge: true });
-      } catch (e) {}
-    }
+    const diskUsers = readDiskUsers();
+    const updatedUsers = diskUsers.map((u: any) =>
+      u && u.id === targetUid ? { ...u, role: "admin", status: "active", updatedAt: new Date().toISOString() } : u
+    );
+    writeDiskUsers(updatedUsers);
 
     return res.json({
       success: true,
-      message: `تم منح صلاحيات المشرف الكاملة (Firebase Custom Claim: admin: true) بنجاح للمستخدم ${targetUid}`,
+      message: `تم منح صلاحيات المشرف الكاملة بنجاح للمستخدم ${targetUid}`,
     });
   } catch (err: any) {
     console.error("Bootstrap admin error:", err);
@@ -3321,26 +2900,17 @@ app.post("/api/admin/bootstrap-admin", async (req: AuthenticatedRequest, res) =>
 // ----------------------------------------------------------------------------
 // API: Restricted Teacher Dashboard & Grading
 // ----------------------------------------------------------------------------
-app.get("/api/teacher/dashboard", verifyFirebaseToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
+app.get("/api/teacher/dashboard", verifyCloudAuthToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
   try {
-    const db = getSafeFirestore();
-    let courses: any[] = [];
-    let users: any[] = [];
-    let submissions: any[] = [];
+    let courses: any[] = readDiskCourses();
+    let users: any[] = readDiskUsers();
+    let submissions: any[] = readDiskSubmissions();
 
-    if (db) {
-      try {
-        const [coursesDoc, usersDoc, submissionsDoc] = await Promise.all([
-          db.collection("al_motafalsifa_data").doc("courses").get(),
-          db.collection("al_motafalsifa_data").doc("users").get(),
-          db.collection("al_motafalsifa_data").doc("submissions").get(),
-        ]);
-        courses = Array.isArray(coursesDoc.data()?.data) ? coursesDoc.data()?.data : [];
-        users = Array.isArray(usersDoc.data()?.data) ? usersDoc.data()?.data : [];
-        submissions = Array.isArray(submissionsDoc.data()?.data) ? submissionsDoc.data()?.data : [];
-      } catch (dbErr) {
-        console.warn("Firestore fetch in teacher dashboard error:", dbErr);
-      }
+    if (courses.length === 0) {
+      courses = await fetchCloudCourses().catch(() => []);
+    }
+    if (users.length === 0) {
+      users = await fetchPlatformUsersFromCloud().catch(() => []);
     }
 
     const teacherId = req.user?.uid;
@@ -3366,7 +2936,7 @@ app.get("/api/teacher/dashboard", verifyFirebaseToken, requireRestrictedTeacher,
   }
 });
 
-app.post("/api/teacher/grade-essay", verifyFirebaseToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
+app.post("/api/teacher/grade-essay", verifyCloudAuthToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
   try {
     const { submissionId, courseId, essayGrades } = req.body || {};
     if (!submissionId || !essayGrades || typeof essayGrades !== "object") {
@@ -3379,59 +2949,7 @@ app.post("/api/teacher/grade-essay", verifyFirebaseToken, requireRestrictedTeach
     );
 
     let updatedSubmission: any = null;
-    const db = getSafeFirestore();
-    let currentSub = inMemorySubmissionsStore.get(submissionId);
-
-    if (db) {
-      try {
-        const submissionRef = db.collection("submissions").doc(submissionId);
-        const submissionDoc = await submissionRef.get();
-        if (submissionDoc.exists) {
-          const submission = submissionDoc.data() || {};
-          const totalScore = (Number(submission.mcqScore) || 0) + essayScore;
-          const maxScore = Number(submission.maxScore) || 100;
-          const percentage = maxScore > 0 ? Math.round((totalScore / maxScore) * 100) : 0;
-          const passed = percentage >= (Number(submission.passingPercentage) || 60);
-
-          updatedSubmission = {
-            ...submission,
-            id: submissionId,
-            submissionId,
-            essayGrades,
-            totalScore,
-            score: totalScore,
-            percentage,
-            passed,
-            status: "graded",
-            reviewedAt: new Date().toISOString(),
-            reviewedBy: (req.user as any)?.name || (req.user as any)?.email || "المعلم المعتمد",
-            updatedAt: new Date().toISOString(),
-          };
-
-          await submissionRef.set(updatedSubmission, { merge: true });
-
-          if (submission.studentId && submission.examId) {
-            await db.collection("users").doc(submission.studentId).set(
-              {
-                examResults: {
-                  [submission.examId]: {
-                    score: totalScore,
-                    maxScore,
-                    percentage,
-                    passed,
-                    status: "graded",
-                    completedAt: new Date().toISOString().split("T")[0],
-                  },
-                },
-              },
-              { merge: true }
-            );
-          }
-        }
-      } catch (e) {
-        console.warn("Firestore update error in teacher grade-essay:", e);
-      }
-    }
+    const currentSub = inMemorySubmissionsStore.get(submissionId);
 
     if (!updatedSubmission && currentSub) {
       const totalScore = (Number(currentSub.mcqScore ?? currentSub.score) || 0) + essayScore;
@@ -3518,7 +3036,7 @@ app.post("/api/teacher/grade-essay", verifyFirebaseToken, requireRestrictedTeach
 // ----------------------------------------------------------------------------
 // API: Course Access Verification (Prevents IDOR & leaks)
 // ----------------------------------------------------------------------------
-app.get("/api/courses/:courseId/verify-access", verifyFirebaseToken, async (req: AuthenticatedRequest, res) => {
+app.get("/api/courses/:courseId/verify-access", verifyCloudAuthToken, async (req: AuthenticatedRequest, res) => {
   try {
     const courseId = req.params.courseId;
     const uid = req.user?.uid;
@@ -3544,39 +3062,8 @@ app.get("/api/courses/:courseId/verify-access", verifyFirebaseToken, async (req:
       }
     }
 
-    try {
-      const safeDb = getSafeFirestore();
-      if (safeDb) {
-        const courseDoc = await safeDb.collection("courses").doc(courseId).get();
-        if (!courseDoc.exists && !diskCourse) {
-          return res.status(404).json({ error: "الكورس غير موجود" });
-        }
-
-        const courseData = courseDoc.exists ? (courseDoc.data() || {}) : diskCourse;
-        if (courseData?.isFree) {
-          return res.json({ hasAccess: true, reason: "public_or_free" });
-        }
-
-        const enrollmentSnap = await safeDb.collection("enrollments")
-          .where("studentId", "==", uid)
-          .where("courseId", "==", courseId)
-          .limit(1)
-          .get();
-
-        if (!enrollmentSnap.empty) {
-          return res.json({ hasAccess: true, reason: "enrolled" });
-        }
-
-        const userDoc = await safeDb.collection("users").doc(uid).get();
-        const userData = userDoc.data() || {};
-        const enrolled = Array.isArray(userData.enrolledCourseIds) && userData.enrolledCourseIds.includes(courseId);
-
-        if (enrolled) {
-          return res.json({ hasAccess: true, reason: "user_enrolled" });
-        }
-      }
-    } catch (fsErr: any) {
-      console.warn("Course access Firestore query skipped:", fsErr?.message || fsErr);
+    if (!diskCourse) {
+      return res.status(404).json({ error: "الكورس غير موجود" });
     }
 
     return res.status(403).json({ hasAccess: false, error: "يجب الاشتراك في الكورس لعرض هذا المحتوى التعليمي." });
@@ -3587,7 +3074,7 @@ app.get("/api/courses/:courseId/verify-access", verifyFirebaseToken, async (req:
 });
 
 // ----------------------------------------------------------------------------
-// SERVER-SIDE PERSISTENCE FOR COURSES & EXAMS (Local disk fallback + Firestore)
+// SERVER-SIDE PERSISTENCE FOR COURSES & EXAMS (Local disk fallback + Supabase Cloud)
 // ----------------------------------------------------------------------------
 // (File constants, caches, and DEMO_USER_IDS are declared at top of module)
 
@@ -3701,7 +3188,7 @@ async function syncEncryptedAuthVaultToCloud(users: any[]): Promise<void> {
       });
       if (Object.keys(credsMap).length > 0) {
         const encrypted = encryptAuthVaultPayload(credsMap);
-        await syncToFirestoreRest("server_auth_vault", encrypted);
+        await syncToCloudRest("server_auth_vault", encrypted);
       }
       scheduleCloudVaultStateSync();
     } catch {}
@@ -3772,7 +3259,7 @@ function writeDeletedIdsStore(store: DeletedIdsStore, syncCloud = true): void {
     fs.writeFileSync(DELETED_IDS_FILE, JSON.stringify(store, null, 2), "utf8");
   } catch {}
   if (syncCloud) {
-    syncToFirestoreRest("deleted_ids", store).catch(() => {});
+    syncToCloudRest("deleted_ids", store).catch(() => {});
     scheduleCloudVaultStateSync();
   }
 }
@@ -3870,7 +3357,7 @@ function writeDiskCourses(courses: any[], syncVault = true): boolean {
   ensureDataDir();
   try {
     fs.writeFileSync(COURSES_FILE, JSON.stringify(cachedDiskCourses, null, 2), "utf8");
-    syncToFirestoreRest("courses", cachedDiskCourses).catch(() => {});
+    syncToCloudRest("courses", cachedDiskCourses).catch(() => {});
   } catch (e) {
     console.warn("Could not write disk courses:", e);
   }
@@ -3905,7 +3392,7 @@ function writeDiskExams(exams: any[], syncVault = true): boolean {
   fs.promises.writeFile(EXAMS_FILE, JSON.stringify(exams, null, 2), "utf8").catch((e) => {
     console.warn("Could not write disk exams:", e);
   });
-  syncToFirestoreRest("exams", exams).catch(() => {});
+  syncToCloudRest("exams", exams).catch(() => {});
   if (syncVault) {
     scheduleCloudVaultStateSync();
   }
@@ -3977,29 +3464,80 @@ function findExamLocally(examId: string, courseId?: string): any | null {
   return null;
 }
 
-async function fetchFirestoreDocData(docName: string): Promise<any | null> {
-  const safeDb = getSafeFirestore();
-  if (safeDb) {
-    try {
-      const docSnap = await safeDb.collection("al_motafalsifa_data").doc(docName).get();
-      if (docSnap.exists && docSnap.data()?.data !== undefined) {
-        return docSnap.data()?.data;
-      }
-    } catch {}
-  }
-
+async function fetchCloudCourses(): Promise<any[] | null> {
   try {
-    const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/al_motafalsifa_data/${encodeURIComponent(docName)}?key=${FIREBASE_API_KEY}`;
-    const res = await axios.get(url, { timeout: 4500 });
-    if (res.data?.fields?.data !== undefined) {
-      return unwrapFirestoreValue(res.data.fields.data);
+    const { url, key, serviceRoleKey } = getSupabaseServerConfig();
+    if (url && key) {
+      const res = await fetch(`${url}/rest/v1/courses?select=id,catalog_data`, {
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
+        },
+      });
+      if (res.ok) {
+        const rows = await res.json();
+        if (Array.isArray(rows) && rows.length > 0) {
+          const mediaMap = new Map<string, any>();
+          if (serviceRoleKey) {
+            try {
+              const mRes = await fetch(`${url}/rest/v1/protected_course_media?select=course_id,media_payload`, {
+                headers: {
+                  apikey: serviceRoleKey,
+                  Authorization: `Bearer ${serviceRoleKey}`,
+                },
+              });
+              if (mRes.ok) {
+                const mRows = await mRes.json();
+                if (Array.isArray(mRows)) {
+                  mRows.forEach((m: any) => {
+                    if (m?.course_id && m?.media_payload) mediaMap.set(m.course_id, m.media_payload);
+                  });
+                }
+              }
+            } catch {}
+          }
+
+          return rows
+            .map((r: any) => {
+              const cat = r?.catalog_data;
+              if (!cat || typeof cat !== "object") return null;
+              const media = mediaMap.get(r.id);
+              if (!media) return cat;
+              const hydrateExam = (exam: any) => ({
+                ...exam,
+                questions: (exam?.questions || []).map((q: any) => {
+                  const qk = media.questionKeys?.[q.id];
+                  return qk ? { ...q, ...qk } : q;
+                }),
+              });
+              return {
+                ...cat,
+                lessons: (cat.lessons || []).map((lesson: any) => ({
+                  ...lesson,
+                  videos: (lesson.videos || []).map((v: any) => {
+                    const mv = media.videos?.[v.id];
+                    const hQuiz = v.quiz ? hydrateExam(v.quiz) : undefined;
+                    return {
+                      ...v,
+                      ...(mv || {}),
+                      ...(hQuiz ? { quiz: hQuiz } : {}),
+                    };
+                  }),
+                  pdfs: (lesson.pdfs || []).map((p: any) => {
+                    const mp = media.pdfs?.[p.id];
+                    return mp ? { ...p, ...mp } : p;
+                  }),
+                  exams: (lesson.exams || []).map(hydrateExam),
+                })),
+                exams: (cat.exams || []).map(hydrateExam),
+              };
+            })
+            .filter(Boolean);
+        }
+      }
     }
   } catch {}
-  return null;
-}
-
-async function fetchCloudCourses(): Promise<any[] | null> {
-  const data = await fetchFirestoreDocData("courses");
+  const data = await fetchCloudDocData("courses");
   return Array.isArray(data) ? data : null;
 }
 
@@ -4080,7 +3618,7 @@ function mergeServerCoursesWithCloud(diskCourses: any[], cloudCourses: any[], de
       return;
     }
 
-    // If the course was NOT modified in the current container session, Cloud Firestore is authoritative over build-time disk!
+    // If the course was NOT modified in the current container session, Cloud DB is authoritative over build-time disk!
     const modifiedInThisSession = serverModifiedCourseIds.has(cloudCourse.id);
     const preferCloud = !modifiedInThisSession;
 
@@ -4125,43 +3663,43 @@ async function hydrateServerFromCloud(force = false): Promise<void> {
 
   cloudHydrationPromise = (async () => {
     try {
-      // 0. Load Encrypted Cloud Vault Snapshot (from private repository qalbelm-hls-vault-1) + Video Catalog
+      // 0. Load Encrypted Cloud Vault Snapshot + Video Catalog
       const [vaultSnapshot, cloudDeleted] = await Promise.all([
         loadPlatformStateFromCloudVault().catch(() => null),
-        fetchFirestoreDocData("deleted_ids").catch(() => null),
+        fetchCloudDocData("deleted_ids").catch(() => null),
       ]);
       await ensureGitHubHlsVideoLoaded('__init__').catch(() => {});
 
       // 1. Hydrate & merge deleted_ids first so deleted courses/users/videos never resurrect after redeploy
       const localDeleted = readDeletedIds();
       const vaultDeleted = vaultSnapshot?.deletedIds || {};
-      const fbDeleted = cloudDeleted && typeof cloudDeleted === "object" ? cloudDeleted : {};
+      const cloudDeletedObj = cloudDeleted && typeof cloudDeleted === "object" ? cloudDeleted : {};
 
       const mergedDeleted: DeletedIdsStore = {
-        courses: Array.from(new Set([...(localDeleted.courses || []), ...(Array.isArray(vaultDeleted.courses) ? vaultDeleted.courses : []), ...(Array.isArray(fbDeleted.courses) ? fbDeleted.courses : [])])),
-        users: Array.from(new Set([...(localDeleted.users || []), ...(Array.isArray(vaultDeleted.users) ? vaultDeleted.users : []), ...(Array.isArray(fbDeleted.users) ? fbDeleted.users : [])])),
-        videos: Array.from(new Set([...(localDeleted.videos || []), ...(Array.isArray(vaultDeleted.videos) ? vaultDeleted.videos : []), ...(Array.isArray(fbDeleted.videos) ? fbDeleted.videos : [])])),
-        exams: Array.from(new Set([...(localDeleted.exams || []), ...(Array.isArray(vaultDeleted.exams) ? vaultDeleted.exams : []), ...(Array.isArray(fbDeleted.exams) ? fbDeleted.exams : [])])),
-        lessons: Array.from(new Set([...(localDeleted.lessons || []), ...(Array.isArray(vaultDeleted.lessons) ? vaultDeleted.lessons : []), ...(Array.isArray(fbDeleted.lessons) ? fbDeleted.lessons : [])])),
-        notifications: Array.from(new Set([...(localDeleted.notifications || []), ...(Array.isArray(vaultDeleted.notifications) ? vaultDeleted.notifications : []), ...(Array.isArray(fbDeleted.notifications) ? fbDeleted.notifications : [])])),
-        coupons: Array.from(new Set([...(localDeleted.coupons || []), ...(Array.isArray(vaultDeleted.coupons) ? vaultDeleted.coupons : []), ...(Array.isArray(fbDeleted.coupons) ? fbDeleted.coupons : [])])),
+        courses: Array.from(new Set([...(localDeleted.courses || []), ...(Array.isArray(vaultDeleted.courses) ? vaultDeleted.courses : []), ...(Array.isArray(cloudDeletedObj.courses) ? cloudDeletedObj.courses : [])])),
+        users: Array.from(new Set([...(localDeleted.users || []), ...(Array.isArray(vaultDeleted.users) ? vaultDeleted.users : []), ...(Array.isArray(cloudDeletedObj.users) ? cloudDeletedObj.users : [])])),
+        videos: Array.from(new Set([...(localDeleted.videos || []), ...(Array.isArray(vaultDeleted.videos) ? vaultDeleted.videos : []), ...(Array.isArray(cloudDeletedObj.videos) ? cloudDeletedObj.videos : [])])),
+        exams: Array.from(new Set([...(localDeleted.exams || []), ...(Array.isArray(vaultDeleted.exams) ? vaultDeleted.exams : []), ...(Array.isArray(cloudDeletedObj.exams) ? cloudDeletedObj.exams : [])])),
+        lessons: Array.from(new Set([...(localDeleted.lessons || []), ...(Array.isArray(vaultDeleted.lessons) ? vaultDeleted.lessons : []), ...(Array.isArray(cloudDeletedObj.lessons) ? cloudDeletedObj.lessons : [])])),
+        notifications: Array.from(new Set([...(localDeleted.notifications || []), ...(Array.isArray(vaultDeleted.notifications) ? vaultDeleted.notifications : []), ...(Array.isArray(cloudDeletedObj.notifications) ? cloudDeletedObj.notifications : [])])),
+        coupons: Array.from(new Set([...(localDeleted.coupons || []), ...(Array.isArray(vaultDeleted.coupons) ? vaultDeleted.coupons : []), ...(Array.isArray(cloudDeletedObj.coupons) ? cloudDeletedObj.coupons : [])])),
       };
       writeDeletedIdsStore(mergedDeleted, false);
 
       const activeDeleted = readDeletedIds();
 
-      // 2. Hydrate & merge courses (Encrypted Cloud Vault + Cloud Firestore + Local Disk)
-      const fbCourses = await fetchCloudCourses().catch(() => null);
+      // 2. Hydrate & merge courses (Encrypted Cloud Vault + Supabase Cloud + Local Disk)
+      const cloudCourses = await fetchCloudCourses().catch(() => null);
       const vaultCourses = Array.isArray(vaultSnapshot?.courses) ? vaultSnapshot!.courses : [];
       const diskCourses = readDiskCourses();
 
       let combinedCloudCourses: any[] = [];
-      if (Array.isArray(fbCourses) && fbCourses.length > 0 && vaultCourses.length > 0) {
-        combinedCloudCourses = mergeServerCoursesWithCloud(fbCourses, vaultCourses, activeDeleted);
+      if (Array.isArray(cloudCourses) && cloudCourses.length > 0 && vaultCourses.length > 0) {
+        combinedCloudCourses = mergeServerCoursesWithCloud(cloudCourses, vaultCourses, activeDeleted);
       } else if (vaultCourses.length > 0) {
         combinedCloudCourses = vaultCourses;
-      } else if (Array.isArray(fbCourses) && fbCourses.length > 0) {
-        combinedCloudCourses = fbCourses;
+      } else if (Array.isArray(cloudCourses) && cloudCourses.length > 0) {
+        combinedCloudCourses = cloudCourses;
       }
 
       if (combinedCloudCourses.length > 0) {
@@ -4169,20 +3707,14 @@ async function hydrateServerFromCloud(force = false): Promise<void> {
         writeDiskCourses(mergedCourses, false);
       }
 
-      // 3. Hydrate & merge users (Encrypted Cloud Vault + Firestore + Local Disk - Strictly Isolated to Al-Motafalsifa)
+      // 3. Hydrate & merge users (Encrypted Cloud Vault + Supabase Cloud + Local Disk - Strictly Isolated to Al-Motafalsifa)
       const [cloudUsers, cloudAuthVault] = await Promise.all([
-        fetchPlatformUsersFromFirestore().catch(() => []),
-        fetchFirestoreDocData("server_auth_vault").catch(() => null),
+        fetchPlatformUsersFromCloud().catch(() => []),
+        fetchCloudDocData("server_auth_vault").catch(() => null),
       ]);
       const vaultUsers = Array.isArray(vaultSnapshot?.users) ? vaultSnapshot!.users : [];
       const decryptedCreds = decryptAuthVaultPayload(cloudAuthVault);
       const diskUsers = readDiskUsers();
-      const knownMotafalsifaIds = new Set<string>();
-      diskUsers.forEach((u: any) => u?.id && knownMotafalsifaIds.add(String(u.id)));
-      cloudUsers.forEach((u: any) => u?.id && knownMotafalsifaIds.add(String(u.id)));
-      vaultUsers.forEach((u: any) => u?.id && knownMotafalsifaIds.add(String(u.id)));
-
-      const directUsers = await fetchUsersFromDirectUsersCollection(knownMotafalsifaIds).catch(() => []);
       const userMap = new Map<string, any>();
 
       diskUsers.forEach((u: any) => {
@@ -4191,19 +3723,6 @@ async function hydrateServerFromCloud(force = false): Promise<void> {
         }
       });
       cloudUsers.forEach((u: any) => {
-        if (u && u.id && !isDisallowedUserServer(u, activeDeleted.users)) {
-          const prev = userMap.get(u.id) || {};
-          const vaultCred = decryptedCreds[u.id] || {};
-          userMap.set(u.id, {
-            ...prev,
-            ...u,
-            platform: "al_motafalsifa",
-            password: u.password || prev.password || vaultCred.password,
-            accountNumber: u.accountNumber || prev.accountNumber || vaultCred.accountNumber,
-          });
-        }
-      });
-      directUsers.forEach((u: any) => {
         if (u && u.id && !isDisallowedUserServer(u, activeDeleted.users)) {
           const prev = userMap.get(u.id) || {};
           const vaultCred = decryptedCreds[u.id] || {};
@@ -4241,9 +3760,9 @@ async function hydrateServerFromCloud(force = false): Promise<void> {
 
       // 4. Hydrate & merge standalone exams, submissions, settings
       const [cloudExams, cloudSubmissions, cloudSettings] = await Promise.all([
-        fetchFirestoreDocData("exams").catch(() => null),
-        fetchFirestoreDocData("submissions").catch(() => null),
-        fetchFirestoreDocData("settings").catch(() => null),
+        fetchCloudDocData("exams").catch(() => null),
+        fetchCloudDocData("submissions").catch(() => null),
+        fetchCloudDocData("settings").catch(() => null),
       ]);
 
       const vaultExams = Array.isArray(vaultSnapshot?.exams) ? vaultSnapshot!.exams : [];
@@ -4460,7 +3979,7 @@ async function deepSanitizeAndCompress(obj: any): Promise<any> {
 }
 
 // Endpoint to save courses (Supports clean updates and deletions without resurrection)
-app.post("/api/courses/save", verifyFirebaseToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
+app.post("/api/courses/save", verifyCloudAuthToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
   try {
     const { courses } = req.body;
     if (!Array.isArray(courses)) {
@@ -4477,8 +3996,7 @@ app.post("/api/courses/save", verifyFirebaseToken, requireRestrictedTeacher, asy
     const fullyCompressed = await deepSanitizeAndCompress(courses);
     writeDiskCourses(fullyCompressed);
 
-    // Unconditionally sync to Firestore Cloud via REST (passes Firebase ID Token if present)
-    syncToFirestoreRest("courses", fullyCompressed, idToken).catch(() => {});
+    syncToCloudRest("courses", fullyCompressed).catch(() => {});
 
     const examMap = new Map<string, any>();
     readDiskExams().forEach((e) => { if (e?.id) examMap.set(e.id, e); });
@@ -4489,19 +4007,7 @@ app.post("/api/courses/save", verifyFirebaseToken, requireRestrictedTeacher, asy
     });
     const compressedExams = await deepSanitizeAndCompress(Array.from(examMap.values()));
     writeDiskExams(compressedExams);
-    syncToFirestoreRest("exams", compressedExams, idToken).catch(() => {});
-
-    const safeDb = getSafeFirestore();
-    if (safeDb) {
-      try {
-        await safeDb.collection("al_motafalsifa_data").doc("courses").set({
-          data: fullyCompressed,
-          updatedAt: new Date().toISOString(),
-        });
-      } catch (e) {
-        console.warn("Firestore courses sync notice:", e);
-      }
-    }
+    syncToCloudRest("exams", compressedExams).catch(() => {});
 
     res.json({ success: true, count: fullyCompressed.length, courses: fullyCompressed });
   } catch (err: any) {
@@ -4510,31 +4016,16 @@ app.post("/api/courses/save", verifyFirebaseToken, requireRestrictedTeacher, asy
 });
 
 // Endpoint to delete a specific course permanently
-app.delete("/api/courses/:id", verifyFirebaseToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
+app.delete("/api/courses/:id", verifyCloudAuthToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
   try {
     const { id } = req.params;
     addDeletedId("courses", id);
-    const authHeader = req.headers.authorization || "";
-    const idToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : undefined;
 
     const existing = readDiskCourses();
     const updated = existing.filter((c: any) => c.id !== id);
     writeDiskCourses(updated);
 
-    // Unconditionally sync updated courses to Firestore Cloud via REST
-    syncToFirestoreRest("courses", updated, idToken).catch(() => {});
-
-    const safeDb = getSafeFirestore();
-    if (safeDb) {
-      try {
-        await safeDb.collection("al_motafalsifa_data").doc("courses").set({
-          data: updated,
-          updatedAt: new Date().toISOString(),
-        });
-      } catch (e) {
-        console.warn("Firestore delete course sync notice:", e);
-      }
-    }
+    syncToCloudRest("courses", updated).catch(() => {});
 
     res.json({ success: true, deletedCourseId: id, count: updated.length, courses: updated });
   } catch (err: any) {
@@ -4542,15 +4033,15 @@ app.delete("/api/courses/:id", verifyFirebaseToken, requireRestrictedTeacher, as
   }
 });
 
-// Endpoint to delete a user/assistant permanently from Firestore & Server
-app.delete("/api/users/:id", verifyFirebaseToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
+// Endpoint to delete a user/assistant permanently from Cloud & Server
+app.delete("/api/users/:id", verifyCloudAuthToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
   try {
     const { id } = req.params;
     const caller = req.user as any;
     const isCallerAdmin =
       caller?.admin === true ||
       caller?.role === "admin" ||
-      String(caller?.email || "").toLowerCase() === "hos098sam@gmail.com";
+      isAdminEmailServer(caller?.email);
 
     const existing = readDiskUsers();
     const targetUser = existing.find((u: any) => u && u.id === id);
@@ -4565,103 +4056,26 @@ app.delete("/api/users/:id", verifyFirebaseToken, requireRestrictedTeacher, asyn
     }
 
     addDeletedId("users", id);
-    const authHeader = req.headers.authorization || "";
-    const idToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : undefined;
 
     const updated = existing.filter((u: any) => u.id !== id);
     writeDiskUsers(updated);
 
-    // 1. Sync updated users array to Firestore Cloud via REST
-    syncToFirestoreRest("users", updated, idToken).catch(() => {});
+    syncToCloudRest("users", updated).catch(() => {});
 
-    // 2. Also delete document directly from 'users' collection via REST
-    try {
-      const restDeleteUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${encodeURIComponent(id)}?key=${FIREBASE_API_KEY}`;
-      const delHeaders: Record<string, string> = {};
-      if (idToken) delHeaders["Authorization"] = `Bearer ${idToken}`;
-      await fetch(restDeleteUrl, { method: "DELETE", headers: delHeaders });
-    } catch {}
-
-    const safeDb = getSafeFirestore();
-    if (safeDb) {
-      try {
-        await safeDb.collection("users").doc(id).delete();
-        const docSnap = await safeDb.collection("al_motafalsifa_data").doc("users").get();
-        if (docSnap.exists && Array.isArray(docSnap.data()?.data)) {
-          const filtered = docSnap.data()?.data.filter((u: any) => u.id !== id);
-          await safeDb.collection("al_motafalsifa_data").doc("users").set({
-            data: filtered,
-            updatedAt: new Date().toISOString(),
-          });
-        }
-      } catch (e) {
-        console.warn("Firestore delete user notice:", e);
-      }
-    }
     res.json({ success: true, deletedUserId: id, users: updated.map(sanitizeUserForClient) });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || "Failed to delete user" });
   }
 });
 
-// Endpoint to save/update users list in Firestore
-app.post("/api/users/save", verifyFirebaseToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
+// Endpoint to save/update users list
+app.post("/api/users/save", verifyCloudAuthToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
   try {
     const { users } = req.body;
-    const authHeader = req.headers.authorization || "";
-    const idToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : undefined;
 
     if (Array.isArray(users)) {
       writeDiskUsers(users);
-
-      // Unconditionally sync users to Firestore Cloud via REST
-      syncToFirestoreRest("users", users, idToken).catch(() => {});
-
-      // Also ensure any teachers or updated profiles are synced to users/{id} collection
-      const patchHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (idToken) patchHeaders['Authorization'] = `Bearer ${idToken}`;
-
-      for (const u of users) {
-        if (
-          u &&
-          u.id &&
-          (u.role === 'teacher' || u.role === 'assistant' || u.isAssistant || u.role === 'admin' || u.accountNumber)
-        ) {
-          try {
-            const restUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${encodeURIComponent(u.id)}?key=${FIREBASE_API_KEY}`;
-            const fieldsObj: Record<string, any> = {};
-            for (const [k, v] of Object.entries(u)) {
-              if (k === 'password') continue;
-              fieldsObj[k] = wrapFirestoreValue(v);
-            }
-            fieldsObj['platform'] = { stringValue: 'al_motafalsifa' };
-            fieldsObj['updatedAt'] = { stringValue: new Date().toISOString() };
-            fetch(restUrl, {
-              method: 'PATCH',
-              headers: patchHeaders,
-              body: JSON.stringify({ fields: fieldsObj }),
-            }).catch(() => {});
-          } catch {}
-        }
-      }
-
-      const safeDb = getSafeFirestore();
-      if (safeDb) {
-        try {
-          const cloudSafeUsers = users.map((u: any) => {
-            if (!u || typeof u !== "object") return u;
-            const copy = { ...u, platform: "al_motafalsifa" };
-            delete copy.password;
-            return copy;
-          });
-          await safeDb.collection("al_motafalsifa_data").doc("users").set({
-            data: cloudSafeUsers,
-            updatedAt: new Date().toISOString(),
-          });
-        } catch (e) {
-          console.warn("Firestore users save notice:", e);
-        }
-      }
+      syncToCloudRest("users", users).catch(() => {});
     }
     res.json({ success: true, count: Array.isArray(users) ? users.length : 0 });
   } catch (err: any) {
@@ -4670,7 +4084,7 @@ app.post("/api/users/save", verifyFirebaseToken, requireRestrictedTeacher, async
 });
 
 // Endpoint to save or update a single user directly (Strict ownership or Staff + server privilege protection)
-app.post("/api/users/save-single", verifyFirebaseToken, async (req: AuthenticatedRequest, res) => {
+app.post("/api/users/save-single", verifyCloudAuthToken, async (req: AuthenticatedRequest, res) => {
   try {
     const { user } = req.body;
     if (!user || !user.id) {
@@ -4683,9 +4097,6 @@ app.post("/api/users/save-single", verifyFirebaseToken, async (req: Authenticate
       return res.status(403).json({ error: "غير مصرح بتعديل حساب مستخدم آخر." });
     }
 
-    const authHeader = req.headers.authorization || "";
-    const idToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : undefined;
-
     const existing = readDiskUsers();
     const idx = existing.findIndex(
       (u: any) => u && (u.id === user.id || (user.phone && u.phone && matchesPhone(u.phone, user.phone)))
@@ -4694,10 +4105,10 @@ app.post("/api/users/save-single", verifyFirebaseToken, async (req: Authenticate
     const callerIsAdmin =
       caller?.admin === true ||
       caller?.role === "admin" ||
-      String(caller?.email || "").toLowerCase() === "hos098sam@gmail.com";
+      isAdminEmailServer(caller?.email);
 
     // SECURITY: Non-staff callers can NEVER alter role, assistant flags, walletBalance, or enrolledCourseIds
-    let safeIncomingUser = { ...user, platform: "al_motafalsifa" };
+    const safeIncomingUser = { ...user, platform: "al_motafalsifa" };
     if (!callerIsAdmin && safeIncomingUser.role === "admin") {
       safeIncomingUser.role = idx >= 0 ? (existing[idx].role || "student") : "student";
     }
@@ -4731,28 +4142,7 @@ app.post("/api/users/save-single", verifyFirebaseToken, async (req: Authenticate
       updatedUsers = [...existing, safeIncomingUser];
     }
     writeDiskUsers(updatedUsers);
-
-    // 1. Sync updated users array to al_motafalsifa_data/users unconditionally
-    syncToFirestoreRest("users", updatedUsers, idToken).catch(() => {});
-
-    // 2. Direct REST write to users/{user.id} (without plaintext password)
-    try {
-      const restUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${encodeURIComponent(safeIncomingUser.id)}?key=${FIREBASE_API_KEY}`;
-      const fieldsObj: Record<string, any> = {};
-      for (const [k, v] of Object.entries(safeIncomingUser)) {
-        if (k === 'password') continue;
-        fieldsObj[k] = wrapFirestoreValue(v);
-      }
-      fieldsObj['platform'] = { stringValue: 'al_motafalsifa' };
-      fieldsObj['updatedAt'] = { stringValue: new Date().toISOString() };
-      const patchHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (idToken) patchHeaders['Authorization'] = `Bearer ${idToken}`;
-      await fetch(restUrl, {
-        method: 'PATCH',
-        headers: patchHeaders,
-        body: JSON.stringify({ fields: fieldsObj }),
-      }).catch(() => {});
-    } catch {}
+    syncToCloudRest("users", updatedUsers).catch(() => {});
 
     const clientSafeUser = sanitizeUserForClient(safeIncomingUser);
     res.json({ success: true, user: clientSafeUser });
@@ -4761,24 +4151,17 @@ app.post("/api/users/save-single", verifyFirebaseToken, async (req: Authenticate
   }
 });
 
-app.get("/api/users", verifyFirebaseToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
+app.get("/api/users", verifyCloudAuthToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
   try {
     const deleted = readDeletedIds();
     const diskUsers = readDiskUsers() || [];
-    const firestoreUsers = await fetchPlatformUsersFromFirestore().catch(() => []);
-    const knownIds = new Set<string>();
-    diskUsers.forEach((u: any) => u?.id && knownIds.add(String(u.id)));
-    firestoreUsers.forEach((u: any) => u?.id && knownIds.add(String(u.id)));
-    const directUsers = await fetchUsersFromDirectUsersCollection(knownIds).catch(() => []);
+    const cloudUsers = await fetchPlatformUsersFromCloud().catch(() => []);
 
     const userMap = new Map<string, any>();
     diskUsers.forEach((u: any) => {
       if (u && u.id && !isDisallowedUserServer(u, deleted.users)) userMap.set(u.id, { ...u, platform: "al_motafalsifa" });
     });
-    firestoreUsers.forEach((u: any) => {
-      if (u && u.id && !isDisallowedUserServer(u, deleted.users)) userMap.set(u.id, { ...(userMap.get(u.id) || {}), ...u, platform: "al_motafalsifa" });
-    });
-    directUsers.forEach((u: any) => {
+    cloudUsers.forEach((u: any) => {
       if (u && u.id && !isDisallowedUserServer(u, deleted.users)) userMap.set(u.id, { ...(userMap.get(u.id) || {}), ...u, platform: "al_motafalsifa" });
     });
 
@@ -4816,25 +4199,16 @@ function writeDiskSettings(settings: any): void {
     const dir = path.dirname(SETTINGS_BACKUP_FILE);
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     fs.promises.writeFile(SETTINGS_BACKUP_FILE, JSON.stringify(settings, null, 2), "utf8").catch(() => {});
-    syncToFirestoreRest("settings", settings).catch(() => {});
+    syncToCloudRest("settings", settings).catch(() => {});
   } catch {}
 }
 
-app.post("/api/settings/save", verifyFirebaseToken, requireAdmin, async (req: AuthenticatedRequest, res) => {
+app.post("/api/settings/save", verifyCloudAuthToken, requireAdmin, async (req: AuthenticatedRequest, res) => {
   try {
     const { settings } = req.body || {};
     if (settings && typeof settings === "object") {
       writeDiskSettings(settings);
-      syncToFirestoreRest("settings", settings).catch(() => {});
-      const safeDb = getSafeFirestore();
-      if (safeDb) {
-        try {
-          await safeDb.collection("al_motafalsifa_data").doc("settings").set({
-            data: settings,
-            updatedAt: new Date().toISOString(),
-          });
-        } catch {}
-      }
+      syncToCloudRest("settings", settings).catch(() => {});
     }
     res.json({ success: true, settings });
   } catch (err: any) {
@@ -4936,7 +4310,7 @@ app.get("/api/deleted-ids", async (req, res) => {
   res.json({ success: true, ...readDeletedIds() });
 });
 
-app.post("/api/deleted-ids", verifyFirebaseToken, requireRestrictedTeacher, (req: AuthenticatedRequest, res) => {
+app.post("/api/deleted-ids", verifyCloudAuthToken, requireRestrictedTeacher, (req: AuthenticatedRequest, res) => {
   const { type, id } = req.body;
   const allowedTypes: (keyof DeletedIdsStore)[] = ['courses', 'users', 'videos', 'exams', 'lessons', 'notifications', 'coupons'];
   if (allowedTypes.includes(type) && typeof id === 'string' && id.trim()) {
@@ -4946,20 +4320,20 @@ app.post("/api/deleted-ids", verifyFirebaseToken, requireRestrictedTeacher, (req
       const existing = readDiskCourses();
       const updated = existing.filter((c: any) => c.id !== cleanId);
       writeDiskCourses(updated);
-      syncToFirestoreRest("courses", updated).catch(() => {});
+      syncToCloudRest("courses", updated).catch(() => {});
     } else if (type === 'users') {
       const existing = readDiskUsers();
       const updated = existing.filter((u: any) => u.id !== cleanId);
       writeDiskUsers(updated);
-      syncToFirestoreRest("users", updated).catch(() => {});
+      syncToCloudRest("users", updated).catch(() => {});
     } else if (type === 'videos' || type === 'lessons' || type === 'exams') {
       const existing = readDiskCourses();
       writeDiskCourses(existing);
-      syncToFirestoreRest("courses", readDiskCourses()).catch(() => {});
+      syncToCloudRest("courses", readDiskCourses()).catch(() => {});
       if (type === 'exams') {
         const updatedExams = readDiskExams().filter((e: any) => e.id !== cleanId);
         writeDiskExams(updatedExams);
-        syncToFirestoreRest("exams", updatedExams).catch(() => {});
+        syncToCloudRest("exams", updatedExams).catch(() => {});
       }
     }
     return res.json({ success: true, store: readDeletedIds() });
@@ -5044,26 +4418,32 @@ app.post("/api/mobile/login", rateLimiter(20, 60 * 1000), async (req, res) => {
     let pwVerified = false;
     if (storedPw) {
       pwVerified = verifyPasswordScrypt(rawPassword, storedPw);
-    } else if (FIREBASE_API_KEY) {
-      const candidateEmails = new Set<string>();
-      if (student.email && String(student.email).includes("@") && !isForeignQalbUser({ email: student.email })) {
-        candidateEmails.add(String(student.email).trim().toLowerCase());
-      }
-      if (cleanDigits.length >= 10) {
-        candidateEmails.add(`${cleanDigits}@al-motafalsifa.edu`);
-      }
-      for (const candEmail of candidateEmails) {
-        try {
-          const fbRes = await axios.post(
-            `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FIREBASE_API_KEY}`,
-            { email: candEmail, password: rawPassword, returnSecureToken: true },
-            { timeout: 5000 }
-          );
-          if (fbRes.data?.idToken) {
-            pwVerified = true;
-            break;
-          }
-        } catch {}
+    } else {
+      const sbCfgMob = getSupabaseServerConfig();
+      if (sbCfgMob.url && sbCfgMob.anonKey) {
+        const candidateEmails = new Set<string>();
+        if (student.email && String(student.email).includes("@") && !isForeignQalbUser({ email: student.email })) {
+          candidateEmails.add(String(student.email).trim().toLowerCase());
+        }
+        if (cleanDigits.length >= 10) {
+          candidateEmails.add(`${cleanDigits}@al-motafalsifa.edu`);
+        }
+        for (const candEmail of candidateEmails) {
+          try {
+            const sbRes = await fetch(`${sbCfgMob.url}/auth/v1/token?grant_type=password`, {
+              method: "POST",
+              headers: {
+                apikey: sbCfgMob.anonKey,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({ email: candEmail, password: rawPassword }),
+            });
+            if (sbRes.ok) {
+              pwVerified = true;
+              break;
+            }
+          } catch {}
+        }
       }
     }
 
@@ -5391,8 +4771,7 @@ app.post("/api/mobile/progress/update", async (req, res) => {
     diskUsers[studentIndex] = student;
     writeDiskUsers(diskUsers);
 
-    // Sync to Firestore in background
-    syncToFirestoreRest("users", diskUsers).catch(() => {});
+    syncToCloudRest("users", diskUsers).catch(() => {});
 
     res.json({
       success: true,
@@ -5406,7 +4785,7 @@ app.post("/api/mobile/progress/update", async (req, res) => {
 
 /**
  * 6. Mobile Exam Submission Endpoint
- * Receives answers from mobile app, grades instantly, updates disk & Firestore in real-time
+ * Receives answers from mobile app, grades instantly, updates disk & Supabase cloud in real-time
  */
 app.post("/api/mobile/exams/submit", async (req, res) => {
   try {
@@ -5514,9 +4893,9 @@ app.post("/api/mobile/exams/submit", async (req, res) => {
     const updatedUsersList = diskUsers.map((u: any) => (u.id === student.id ? updatedUser : u));
     writeDiskUsers(updatedUsersList);
 
-    // 3. Sync to Firestore in real-time so teacher & admin dashboards see the score immediately
-    syncToFirestoreRest("submissions", updatedSubs).catch(() => {});
-    syncToFirestoreRest("users", updatedUsersList).catch(() => {});
+    // 3. Sync to Cloud store in real-time
+    syncToCloudRest("submissions", updatedSubs).catch(() => {});
+    syncToCloudRest("users", updatedUsersList).catch(() => {});
 
     res.json({
       success: true,
@@ -5588,7 +4967,7 @@ app.get(["/api/lessons/:lessonId/secure-video", "/api/lesson-video/secure", "/ap
 /**
  * 11. Programmatic YouTube Video Upload API
  */
-app.post("/api/admin/youtube/upload", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+app.post("/api/admin/youtube/upload", verifyCloudAuthToken, requireRestrictedTeacher, async (req, res) => {
   try {
     const { filePath, title, description } = req.body || {};
     if (!filePath || !title) {
@@ -5618,15 +4997,8 @@ app.post("/api/auth/signup", rateLimiter(15, 60 * 1000), async (req, res) => {
       schoolYear, division, governorate, schoolName,
       parentJob, educationSystem, religion, gender,
       password, email, activeSessionId: incomingSessionId,
-      deviceId, deviceName, syncFromFirebaseAuth
+      deviceId, deviceName
     } = req.body || {};
-
-    if (syncFromFirebaseAuth) {
-      const caller = await optionalAuthUser(req);
-      if (!caller || (incomingId && caller.uid !== incomingId && !isStaffUser(caller))) {
-        return res.status(401).json({ error: "غير مصرح: يجب إرفاق توكن التحقق من Firebase لمزامنة الحساب." });
-      }
-    }
 
     const cleanPhone = (phone || "").trim().replace(/\s+/g, '');
     const cleanDigits = cleanPhone.replace(/\D/g, '');
@@ -5649,42 +5021,41 @@ app.post("/api/auth/signup", rateLimiter(15, 60 * 1000), async (req, res) => {
           (u.phone && matchesPhone(u.phone, cleanPhone)))
     );
 
-    if (existing && existing.password && !syncFromFirebaseAuth && existing.id !== incomingId && existing.id !== incomingUid) {
+    if (existing && existing.password && existing.id !== incomingId && existing.id !== incomingUid) {
       return res.status(400).json({ 
         error: "رقم الهاتف هذا مسجل بالفعل في المنصة بحساب آخر. يرجى تسجيل الدخول مباشرة." 
       });
     }
 
-    // If not syncing from an already-created Firebase Auth user, also ensure the account exists in Firebase Auth
-    let firebaseUid = incomingId || incomingUid || existing?.id || "";
+    let cloudUid = incomingId || incomingUid || existing?.id || "";
     const rawRequestedEmail = (email || existing?.email || `${cleanDigits}@al-motafalsifa.edu`).trim().toLowerCase();
     const generatedEmail = isForeignQalbUser({ email: rawRequestedEmail }) ? `${cleanDigits}@al-motafalsifa.edu` : rawRequestedEmail;
 
-    if (!syncFromFirebaseAuth) {
+    const sbCfgSignup = getSupabaseServerConfig();
+    if (!cloudUid && sbCfgSignup.url && sbCfgSignup.serviceRoleKey) {
       try {
-        const fbSignUpRes = await axios.post(
-          `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${FIREBASE_API_KEY}`,
-          {
+        const sbRes = await fetch(`${sbCfgSignup.url}/auth/v1/admin/users`, {
+          method: "POST",
+          headers: {
+            apikey: sbCfgSignup.serviceRoleKey,
+            Authorization: `Bearer ${sbCfgSignup.serviceRoleKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
             email: generatedEmail,
             password: cleanPass,
-            returnSecureToken: true,
-          },
-          { timeout: 5000 }
-        );
-        if (fbSignUpRes.data?.localId && !firebaseUid) {
-          firebaseUid = fbSignUpRes.data.localId;
+            email_confirm: true,
+            user_metadata: { phone: cleanPhone, role: "student" },
+          }),
+        });
+        if (sbRes.ok) {
+          const sbUser: any = await sbRes.json();
+          if (sbUser?.id) cloudUid = sbUser.id;
         }
-      } catch (fbErr: any) {
-        const fbMsg = fbErr?.response?.data?.error?.message || "";
-        if (fbMsg.includes("EMAIL_EXISTS") && !existing) {
-          return res.status(400).json({
-            error: "رقم الهاتف هذا مسجل بالفعل في المنصة بحساب آخر. يرجى تسجيل الدخول مباشرة.",
-          });
-        }
-      }
+      } catch {}
     }
 
-    const newId = firebaseUid || `st_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+    const newId = cloudUid || `st_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
     const resolvedName =
       name ||
       `${firstName || ''} ${secondName || ''} ${thirdName || ''} ${lastName || ''}`.trim() ||
@@ -5761,21 +5132,7 @@ app.post("/api/auth/signup", rateLimiter(15, 60 * 1000), async (req, res) => {
     const updatedUsers = [newUser, ...filteredDisk];
     writeDiskUsers(updatedUsers);
 
-    // Sync to Firestore in background
-    syncToFirestoreRest("users", updatedUsers).catch(() => {});
-    try {
-      const restUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${encodeURIComponent(newId)}?key=${FIREBASE_API_KEY}`;
-      const fieldsObj: Record<string, any> = {};
-      for (const [k, v] of Object.entries(newUser)) {
-        if (k !== 'password' && v !== undefined) fieldsObj[k] = wrapFirestoreValue(v);
-      }
-      fieldsObj['updatedAt'] = { stringValue: nowIso };
-      fetch(restUrl, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fields: fieldsObj }),
-      }).catch(() => {});
-    } catch {}
+    syncToCloudRest("users", updatedUsers).catch(() => {});
 
     const safeUser = sanitizeUserForClient(newUser);
     const serverToken = signServerAuthToken({
@@ -5797,6 +5154,129 @@ app.post("/api/auth/signup", rateLimiter(15, 60 * 1000), async (req, res) => {
   }
 });
 
+// Public Supabase URL + Anon Key config endpoint (never exposes service_role_key)
+app.get("/api/supabase/public-config", (_req, res) => {
+  const cfg = getSupabaseServerConfig();
+  res.json({
+    configured: Boolean(cfg.url && cfg.anonKey),
+    url: cfg.url,
+    anonKey: cfg.anonKey,
+  });
+});
+
+// Admin-only endpoint to persist public Supabase URL & Anon Key on server for all devices
+app.post("/api/supabase/config", verifyCloudAuthToken, requireAdmin, async (req: AuthenticatedRequest, res) => {
+  try {
+    const rawUrl = String(req.body?.url || "").trim().replace(/\/+$/, "");
+    const rawAnonKey = String(req.body?.anonKey || "").trim();
+    if (!rawUrl || !rawAnonKey || rawAnonKey.length < 20) {
+      return res.status(400).json({ error: "يرجى إدخال رابط مشروع Supabase والمفتاح العام (Anon Key) بشكل صحيح." });
+    }
+    if (!isSafePublicUrl(rawUrl) || !rawUrl.startsWith("https://")) {
+      return res.status(400).json({ error: "رابط مشروع Supabase غير صالح، يجب أن يبدأ بـ https://." });
+    }
+
+    ensureDataDir();
+    fs.writeFileSync(
+      SUPABASE_CONFIG_FILE,
+      JSON.stringify({ url: rawUrl, anonKey: rawAnonKey, updatedAt: new Date().toISOString() }, null, 2),
+      { mode: 0o600, encoding: "utf8" }
+    );
+    hydrateServerFromCloud(true).catch(() => {});
+    return res.json({ success: true, configured: true });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || "تعذر حفظ إعدادات Supabase على الخادم." });
+  }
+});
+
+app.delete("/api/supabase/config", verifyCloudAuthToken, requireAdmin, (_req: AuthenticatedRequest, res) => {
+  try {
+    if (fs.existsSync(SUPABASE_CONFIG_FILE)) fs.unlinkSync(SUPABASE_CONFIG_FILE);
+    return res.json({ success: true, configured: false });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || "تعذر حذف إعدادات Supabase." });
+  }
+});
+
+// First-Run Admin Bootstrap Status (only true when no ADMIN_MASTER_PASSWORD and no claimed scrypt admin password exist)
+app.get("/api/auth/admin-bootstrap-status", (_req, res) => {
+  res.json({
+    needsBootstrap: !hasClaimedAdminCredentials(),
+  });
+});
+
+// One-Time Atomic First-Run Admin Setup (strictly locked once claimed)
+app.post("/api/auth/bootstrap-admin", rateLimiter(10, 60 * 1000), async (req, res) => {
+  try {
+    if (hasClaimedAdminCredentials()) {
+      return res.status(403).json({
+        error: "تم إعداد كلمة مرور الإدارة مسبقاً ولا يمكن إعادة التعيين من هذا المسار.",
+      });
+    }
+
+    const cleanEmail = String(req.body?.email || "").trim().toLowerCase();
+    const cleanPass = String(req.body?.password || "").trim();
+    if (!isAdminEmailServer(cleanEmail)) {
+      return res.status(400).json({ error: "البريد الإلكتروني المسموح به للمشرف العام فقط هو البريد الإداري المعتمد." });
+    }
+    if (cleanPass.length < 8) {
+      return res.status(400).json({ error: "يجب أن تكون كلمة مرور المشرف العام 8 أحرف على الأقل." });
+    }
+
+    const passwordHash = hashPasswordScrypt(cleanPass);
+    const nowIso = new Date().toISOString();
+    ensureDataDir();
+    fs.writeFileSync(
+      ADMIN_CREDENTIALS_FILE,
+      JSON.stringify({ email: cleanEmail, passwordHash, updatedAt: nowIso }, null, 2),
+      { mode: 0o600, encoding: "utf8" }
+    );
+
+    const diskUsers = readDiskUsers();
+    const adminUser: any = {
+      id: "admin-hosam-supervisor",
+      name: "إدارة المنصة",
+      email: cleanEmail,
+      phone: "01040672314",
+      role: "admin",
+      platform: "al_motafalsifa",
+      status: "active",
+      schoolYear: "إدارة المنصة",
+      registeredAt: nowIso.split("T")[0],
+      password: passwordHash,
+      lastLoginAt: nowIso,
+    };
+    const filteredDisk = diskUsers.filter(
+      (u: any) => u && u.id !== adminUser.id && !isAdminEmailServer(u.email)
+    );
+    writeDiskUsers([adminUser, ...filteredDisk]);
+
+    const deviceSessionId = registerAuthoritativeUserSession({
+      userId: adminUser.id,
+      phone: "01040672314",
+      role: "admin",
+    });
+    const safeAdminUser = sanitizeUserForClient(adminUser);
+    const serverToken = signServerAuthToken({
+      uid: adminUser.id,
+      email: cleanEmail,
+      role: "admin",
+      phone: "01040672314",
+      name: "إدارة المنصة",
+    });
+
+    return res.json({
+      success: true,
+      user: { ...safeAdminUser, role: "admin", status: "active", activeSessionId: deviceSessionId },
+      sessionId: deviceSessionId,
+      current_session_token: deviceSessionId,
+      token: serverToken,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || "تعذر إتمام التهيئة الأولية للمشرف." });
+  }
+});
+
 // Direct Student / User Login
 app.post("/api/auth/login", rateLimiter(20, 60 * 1000), async (req, res) => {
   try {
@@ -5812,30 +5292,56 @@ app.post("/api/auth/login", rateLimiter(20, 60 * 1000), async (req, res) => {
     const cleanDigits = input.replace(/\D/g, '');
     const isEmail = input.includes('@');
     const targetEmail = input.toLowerCase();
+    const sbCfg = getSupabaseServerConfig();
 
     // Check supervisor/admin login — STRICTLY verify password before granting admin access!
-    if (targetEmail === 'hos098sam@gmail.com' || cleanDigits === '01040672314') {
+    if (isAdminEmailServer(targetEmail) || cleanDigits === '01040672314' || cleanDigits === '201040672314') {
       const adminMatch = diskUsers.find(
-        (u: any) => u.email === 'hos098sam@gmail.com' || u.phone === '01040672314' || u.role === 'admin'
+        (u: any) => isAdminEmailServer(u.email) || u.phone === '01040672314' || u.role === 'admin'
       );
+      const claimedCreds = readClaimedAdminCredentials();
 
       let isAdminPasswordVerified = false;
+      let resolvedAdminEmail = isAdminEmailServer(targetEmail)
+        ? targetEmail
+        : (claimedCreds?.email || adminMatch?.email || 'ho1029ssam@gmail.com');
 
-      // 1. Verify against Firebase Authentication (Identity Toolkit REST API)
-      try {
-        const fbVerifyRes = await axios.post(
-          `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FIREBASE_API_KEY}`,
-          {
-            email: 'hos098sam@gmail.com',
-            password: cleanPass,
-            returnSecureToken: true,
-          },
-          { timeout: 6000 }
+      if (adminMatch && adminMatch.password && verifyPasswordScrypt(cleanPass, String(adminMatch.password))) {
+        isAdminPasswordVerified = true;
+      }
+
+      if (!isAdminPasswordVerified && claimedCreds?.passwordHash && verifyPasswordScrypt(cleanPass, claimedCreds.passwordHash)) {
+        isAdminPasswordVerified = true;
+      }
+
+      if (!isAdminPasswordVerified && sbCfg.url && sbCfg.anonKey) {
+        const adminCandidates = Array.from(
+          new Set([
+            ...(isAdminEmailServer(targetEmail) ? [targetEmail] : []),
+            'ho1029ssam@gmail.com',
+            'hos098sam@gmail.com',
+          ])
         );
-        if (fbVerifyRes.data && fbVerifyRes.data.idToken) {
-          isAdminPasswordVerified = true;
+        for (const candEmail of adminCandidates) {
+          try {
+            const sbRes = await fetch(`${sbCfg.url}/auth/v1/token?grant_type=password`, {
+              method: "POST",
+              headers: {
+                apikey: sbCfg.anonKey,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({ email: candEmail, password: cleanPass }),
+            });
+            if (sbRes.ok) {
+              isAdminPasswordVerified = true;
+              resolvedAdminEmail = candEmail;
+              break;
+            }
+          } catch {}
         }
-      } catch (fbAuthErr: any) {
+      }
+
+      if (!isAdminPasswordVerified) {
         const masterPw = process.env.ADMIN_MASTER_PASSWORD || "";
         if (masterPw && masterPw.length === cleanPass.length && crypto.timingSafeEqual(Buffer.from(cleanPass), Buffer.from(masterPw))) {
           isAdminPasswordVerified = true;
@@ -5844,27 +5350,32 @@ app.post("/api/auth/login", rateLimiter(20, 60 * 1000), async (req, res) => {
 
       if (!isAdminPasswordVerified) {
         return res.status(401).json({
-          error: "كلمة المرور الخاصة بإدارة المنصة غير صحيحة. هذا الحساب محمي ومشفر عبر Google Firebase Auth ولا يمكن الدخول إليه إلا بكلمة المرور المعتمدة للمشرف العام.",
+          error: !hasClaimedAdminCredentials()
+            ? "لم يتم تعيين كلمة مرور المشرف العام لهذا الخادم بعد — استخدم خيار التهيئة الأولية للمشرف بالأسفل."
+            : "كلمة المرور الخاصة بإدارة المنصة غير صحيحة. هذا الحساب محمي ولا يمكن الدخول إليه إلا بكلمة المرور المعتمدة للمشرف العام.",
+          needsBootstrap: !hasClaimedAdminCredentials(),
         });
       }
 
-      const adminUser = adminMatch || {
-        id: 'admin-hosam-supervisor',
-        name: 'إدارة المنصة',
-        email: 'hos098sam@gmail.com',
-        phone: '01040672314',
-        role: 'admin',
-        status: 'active',
-        schoolYear: 'المشرف العام ومؤسس المنصة',
-        registeredAt: '2026-09-01'
-      };
+      const adminUser = adminMatch
+        ? { ...adminMatch, email: resolvedAdminEmail, role: 'admin', status: 'active' }
+        : {
+            id: 'admin-hosam-supervisor',
+            name: 'إدارة المنصة',
+            email: resolvedAdminEmail,
+            phone: '01040672314',
+            role: 'admin',
+            status: 'active',
+            schoolYear: 'إدارة المنصة',
+            registeredAt: new Date().toISOString().split('T')[0],
+          };
       const deviceSessionId = 'sess_' + Date.now() + '_' + Math.random().toString(36).substring(2, 10);
       activeUserSessionsStore.set(adminUser.id, deviceSessionId);
       activeUserSessionsStore.set('01040672314', deviceSessionId);
       const safeAdminUser = sanitizeUserForClient(adminUser);
       const serverToken = signServerAuthToken({
         uid: adminUser.id || 'admin-hosam-supervisor',
-        email: 'hos098sam@gmail.com',
+        email: resolvedAdminEmail,
         role: 'admin',
         phone: '01040672314',
         name: adminUser.name || 'إدارة المنصة',
@@ -5873,6 +5384,7 @@ app.post("/api/auth/login", rateLimiter(20, 60 * 1000), async (req, res) => {
         success: true,
         user: { ...safeAdminUser, role: 'admin', status: 'active', activeSessionId: deviceSessionId },
         sessionId: deviceSessionId,
+        current_session_token: deviceSessionId,
         token: serverToken,
       });
     }
@@ -5887,7 +5399,7 @@ app.post("/api/auth/login", rateLimiter(20, 60 * 1000), async (req, res) => {
       return false;
     });
 
-    // Also query Firestore REST if not found on disk (strictly filtered for Al-Motafalsifa)
+    // Also query Supabase Cloud users if not found on disk (strictly filtered for Al-Motafalsifa)
     if (!user) {
       try {
         const found = await findUserByPhoneOrEmail(input);
@@ -5896,16 +5408,16 @@ app.post("/api/auth/login", rateLimiter(20, 60 * 1000), async (req, res) => {
     }
 
     let isPasswordVerified = false;
-    let verifiedFbUid = "";
-    let verifiedFbEmail = "";
+    let verifiedCloudUid = "";
+    let verifiedCloudEmail = "";
 
     // 1. Check disk password if present (supports both scrypt hashes and legacy plaintext)
     if (user && user.password && verifyPasswordScrypt(cleanPass, String(user.password))) {
       isPasswordVerified = true;
     }
 
-    // 2. If disk password is missing or didn't match, verify against Firebase Authentication (Al-Motafalsifa emails only)
-    if (!isPasswordVerified) {
+    // 2. If disk password is missing or didn't match, verify against Supabase Auth (Al-Motafalsifa emails only)
+    if (!isPasswordVerified && sbCfg.url && sbCfg.anonKey) {
       const candidateEmails = new Set<string>();
       if (user?.email && String(user.email).includes("@") && !isForeignQalbUser({ email: user.email })) {
         candidateEmails.add(String(user.email).trim().toLowerCase());
@@ -5919,52 +5431,34 @@ app.post("/api/auth/login", rateLimiter(20, 60 * 1000), async (req, res) => {
 
       for (const candEmail of candidateEmails) {
         try {
-          const fbVerifyRes = await axios.post(
-            `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FIREBASE_API_KEY}`,
-            {
-              email: candEmail,
-              password: cleanPass,
-              returnSecureToken: true,
+          const sbRes = await fetch(`${sbCfg.url}/auth/v1/token?grant_type=password`, {
+            method: "POST",
+            headers: {
+              apikey: sbCfg.anonKey,
+              "Content-Type": "application/json",
             },
-            { timeout: 5000 }
-          );
-          if (fbVerifyRes.data && fbVerifyRes.data.idToken) {
+            body: JSON.stringify({ email: candEmail, password: cleanPass }),
+          });
+          if (sbRes.ok) {
+            const sbData: any = await sbRes.json().catch(() => ({}));
             isPasswordVerified = true;
-            verifiedFbUid = fbVerifyRes.data.localId || "";
-            verifiedFbEmail = candEmail;
+            verifiedCloudUid = sbData?.user?.id || "";
+            verifiedCloudEmail = candEmail;
             break;
           }
         } catch {}
       }
     }
 
-    // If Firebase Auth verified the user but `user` wasn't in diskUsers yet, fetch or construct profile
+    // If Supabase Auth verified the user but `user` wasn't in diskUsers yet, fetch or construct profile
     if (isPasswordVerified && !user) {
-      if (verifiedFbUid) {
-        try {
-          const docUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${encodeURIComponent(verifiedFbUid)}?key=${FIREBASE_API_KEY}`;
-          const docRes = await fetch(docUrl);
-          if (docRes.ok) {
-            const docData = await docRes.json();
-            if (docData?.fields) {
-              const unwrapped: Record<string, any> = { id: verifiedFbUid };
-              for (const [k, v] of Object.entries(docData.fields)) {
-                unwrapped[k] = unwrapFirestoreValue(v);
-              }
-              if (isBelongingToMotafalsifa(unwrapped)) {
-                user = unwrapped;
-              }
-            }
-          }
-        } catch {}
-      }
       if (!user) {
-        const isTeacherEmail = (verifiedFbEmail || "").trim().toLowerCase() === "almtflsft@gmail.com";
+        const isTeacherEmail = (verifiedCloudEmail || "").trim().toLowerCase() === "almtflsft@gmail.com";
         user = {
-          id: verifiedFbUid || (isTeacherEmail ? "teacher-1791139743075" : `st_${Date.now()}`),
+          id: verifiedCloudUid || (isTeacherEmail ? "teacher-1791139743075" : `st_${Date.now()}`),
           name: isTeacherEmail ? "أ/ سوزان كريم فهمي" : "طالب منصة المتفلسفة ",
           phone: cleanDigits || (isTeacherEmail ? "" : input),
-          email: verifiedFbEmail || `${cleanDigits}@al-motafalsifa.edu`,
+          email: verifiedCloudEmail || `${cleanDigits}@al-motafalsifa.edu`,
           role: isTeacherEmail ? "teacher" : "student",
           ...(isTeacherEmail ? { subject: "الفلسفة والمنطق" } : {}),
           platform: "al_motafalsifa",
@@ -6039,20 +5533,6 @@ app.post("/api/auth/login", rateLimiter(20, 60 * 1000), async (req, res) => {
     );
     const updatedDiskList = [updatedUser, ...filteredDisk];
     writeDiskUsers(updatedDiskList);
-
-    // Sync to Firestore
-    const safeDb = getSafeFirestore();
-    if (safeDb && updatedUser.id) {
-      safeDb.collection("users").doc(updatedUser.id).set({
-        current_session_token: deviceSessionId,
-        activeSessionId: deviceSessionId,
-        device_fingerprint: updatedUser.device_fingerprint || null,
-        currentDeviceId: updatedUser.currentDeviceId || null,
-        currentDeviceName: updatedUser.currentDeviceName || null,
-        deviceChangesHistory: updatedUser.deviceChangesHistory || [],
-        lastLoginAt: updatedUser.lastLoginAt,
-      }, { merge: true }).catch(() => {});
-    }
 
     const safeUser = sanitizeUserForClient(updatedUser);
     const serverToken = signServerAuthToken({
@@ -6141,7 +5621,7 @@ app.get("/api/auth/session-events", async (req, res) => {
 });
 
 // Register a newly logged-in device session token and invalidate previous devices
-app.post("/api/auth/register-session", verifyFirebaseToken, async (req: AuthenticatedRequest, res) => {
+app.post("/api/auth/register-session", verifyCloudAuthToken, async (req: AuthenticatedRequest, res) => {
   try {
     const { userId, phone, activeSessionId, current_session_token, deviceId, deviceName, deviceFingerprint } = req.body || {};
     const requestedToken = String(current_session_token || activeSessionId || "").trim() || crypto.randomUUID();
@@ -6211,25 +5691,6 @@ app.post("/api/auth/register-session", verifyFirebaseToken, async (req: Authenti
       writeDiskUsers(updatedUsers);
     }
 
-    // Update Firestore user document if Admin SDK is available
-    const safeDb = getSafeFirestore();
-    if (safeDb && targetUser) {
-      try {
-        const updatePayload: any = {
-          current_session_token: storedToken,
-          activeSessionId: storedToken,
-          lastLoginAt: nowIso,
-        };
-        if (cleanFp) updatePayload.device_fingerprint = cleanFp;
-        if (targetUser.currentDeviceId) {
-          updatePayload.currentDeviceId = targetUser.currentDeviceId;
-          updatePayload.currentDeviceName = targetUser.currentDeviceName || null;
-          updatePayload.deviceChangesHistory = targetUser.deviceChangesHistory || [];
-        }
-        await safeDb.collection("users").doc(userId).set(updatePayload, { merge: true });
-      } catch {}
-    }
-
     return res.json({
       success: true,
       activeSessionId: storedToken,
@@ -6242,7 +5703,7 @@ app.post("/api/auth/register-session", verifyFirebaseToken, async (req: Authenti
 });
 
 // Validate whether a client's session is still active or was killed by another device login
-app.post("/api/auth/validate-session", verifyFirebaseToken, async (req: AuthenticatedRequest, res) => {
+app.post("/api/auth/validate-session", verifyCloudAuthToken, async (req: AuthenticatedRequest, res) => {
   try {
     const { userId, phone, sessionId, current_session_token } = req.body || {};
     const clientToken = String(current_session_token || sessionId || req.headers["x-session-token"] || "").trim();
@@ -6277,7 +5738,7 @@ app.post("/api/auth/validate-session", verifyFirebaseToken, async (req: Authenti
 });
 
 // Check current active session token and authoritative role for a user account
-app.get("/api/auth/check-session/:userId", verifyFirebaseToken, async (req: AuthenticatedRequest, res) => {
+app.get("/api/auth/check-session/:userId", verifyCloudAuthToken, async (req: AuthenticatedRequest, res) => {
   try {
     const { userId } = req.params;
     const rawPhone = (req.query.phone as string) || '';
@@ -6377,7 +5838,7 @@ app.get("/api/auth/check-session/:userId", verifyFirebaseToken, async (req: Auth
 });
 
 // Admin: Reset a student's bound device (clears binding and allows student to bind a new device)
-app.post("/api/admin/reset-student-device", verifyFirebaseToken, requireAdmin, async (req: AuthenticatedRequest, res) => {
+app.post("/api/admin/reset-student-device", verifyCloudAuthToken, requireAdmin, async (req: AuthenticatedRequest, res) => {
   try {
     const { studentId } = req.body || {};
     if (!studentId) {
@@ -6399,19 +5860,7 @@ app.post("/api/admin/reset-student-device", verifyFirebaseToken, requireAdmin, a
     activeUserSessionsStore.delete(student.id);
     if (student.phone) activeUserSessionsStore.delete(String(student.phone).replace(/\D/g, ''));
     writeDiskUsers(diskUsers);
-
-    const safeDb = getSafeFirestore();
-    if (safeDb) {
-      try {
-        await safeDb.collection("users").doc(student.id).set({
-          currentDeviceId: null,
-          currentDeviceName: null,
-          deviceChangesHistory: [],
-          activeSessionId: null,
-          updatedAt: new Date().toISOString(),
-        }, { merge: true });
-      } catch {}
-    }
+    syncToCloudRest("users", diskUsers).catch(() => {});
 
     return res.json({
       success: true,
@@ -6434,7 +5883,7 @@ app.get("/api/exams", async (req, res) => {
   }
 });
 
-app.post("/api/exams/save", verifyFirebaseToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
+app.post("/api/exams/save", verifyCloudAuthToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
   try {
     const { exam, courseId } = req.body;
     if (!exam || !exam.id) {
@@ -6471,26 +5920,9 @@ app.post("/api/exams/save", verifyFirebaseToken, requireRestrictedTeacher, async
 
     if (courseUpdated) {
       writeDiskCourses(updatedCourses);
+      syncToCloudRest("courses", updatedCourses).catch(() => {});
     }
-
-    const safeDb = getSafeFirestore();
-    if (safeDb) {
-      try {
-        await safeDb.collection("exams").doc(targetExam.id).set({
-          ...targetExam,
-          updatedAt: new Date().toISOString(),
-        }, { merge: true });
-
-        if (courseUpdated) {
-          await safeDb.collection("al_motafalsifa_data").doc("courses").set({
-            data: updatedCourses,
-            updatedAt: new Date().toISOString(),
-          }, { merge: true });
-        }
-      } catch (fsErr) {
-        console.warn("Firestore exam write warning:", fsErr);
-      }
-    }
+    syncToCloudRest("exams", currentExams).catch(() => {});
 
     res.json({ success: true, exam: targetExam });
   } catch (err: any) {
@@ -6621,7 +6053,7 @@ export function verifyVideoStreamToken(token: string): {
   }
 }
 
-app.post("/api/video/sign-url", verifyFirebaseToken, (req: AuthenticatedRequest, res: express.Response) => {
+app.post("/api/video/sign-url", verifyCloudAuthToken, (req: AuthenticatedRequest, res: express.Response) => {
   try {
     const { rawUrl, videoId, sourceType } = req.body || {};
     const cleanUrl = typeof rawUrl === "string" ? rawUrl.trim() : "";
@@ -6723,7 +6155,7 @@ app.post("/api/video/guest-sign", (req: express.Request, res: express.Response) 
 // ----------------------------------------------------------------------------
 // API: Generate Secure Video Ticket (Zero-leak proxy token)
 // ----------------------------------------------------------------------------
-app.post("/api/video/ticket", verifyFirebaseToken, (req: AuthenticatedRequest, res: express.Response) => {
+app.post("/api/video/ticket", verifyCloudAuthToken, (req: AuthenticatedRequest, res: express.Response) => {
   try {
     const { url, videoId, title } = req.body || {};
     if (!url || typeof url !== "string" || (!url.trim().startsWith("/") && !isSafePublicUrl(url.trim()))) {
@@ -7322,47 +6754,25 @@ app.get(["/api/video/stream/:videoId", "/video/stream/:videoId"], async (req: ex
       directVideoUrl = `https://pixeldrain.com/api/file/${pixelId}`;
     }
 
-    // Check Firestore if not yet found
+    // Check cloud courses if not yet found
     if (!directVideoUrl) {
       try {
-        const db = getSafeFirestore();
-        if (db) {
-          const videoDoc = await db.collection("videos").doc(videoId).get();
-          if (videoDoc.exists) {
-            const data = videoDoc.data() || {};
-            directVideoUrl = data.directUrl || data.url || data.teraboxUrl || data.link || data.streamUrl || "";
-          }
-
-          if (!directVideoUrl) {
-            const querySnap = await db.collection("videos").where("id", "==", videoId).limit(1).get();
-            if (!querySnap.empty) {
-              const data = querySnap.docs[0].data() || {};
-              directVideoUrl = data.directUrl || data.url || data.teraboxUrl || data.link || data.streamUrl || "";
-            }
-          }
-
-          if (!directVideoUrl) {
-            const coursesSnap = await db.collection("courses").get();
-            for (const cDoc of coursesSnap.docs) {
-              const cData = cDoc.data() || {};
-              if (Array.isArray(cData.lessons)) {
-                for (const lesson of cData.lessons) {
-                  if (Array.isArray(lesson.videos)) {
-                    const matched = lesson.videos.find((v: any) => v.id === videoId);
-                    if (matched && (matched.directUrl || matched.url || matched.teraboxUrl)) {
-                      directVideoUrl = matched.directUrl || matched.teraboxUrl || matched.url;
-                      break;
-                    }
-                  }
+        const cloudCourses = await fetchCloudCourses().catch(() => []);
+        for (const cData of cloudCourses) {
+          if (Array.isArray(cData?.lessons)) {
+            for (const lesson of cData.lessons) {
+              if (Array.isArray(lesson?.videos)) {
+                const matched = lesson.videos.find((v: any) => v.id === videoId);
+                if (matched && (matched.directUrl || matched.url || matched.teraboxUrl)) {
+                  directVideoUrl = matched.directUrl || matched.teraboxUrl || matched.url;
+                  break;
                 }
               }
-              if (directVideoUrl) break;
             }
           }
+          if (directVideoUrl) break;
         }
-      } catch (dbErr: any) {
-        // Silently handled
-      }
+      } catch {}
     }
 
     if (!directVideoUrl) {
@@ -7524,13 +6934,16 @@ app.get(["/api/video/embed", "/api/video/embed/:videoId"], async (req: express.R
 
     if (!targetUrl && videoId) {
       try {
-        const db = getSafeFirestore();
-        if (db) {
-          const doc = await db.collection("videos").doc(videoId).get();
-          if (doc.exists) {
-            const data = doc.data() || {};
-            targetUrl = data.directUrl || data.url || data.teraboxUrl || data.link || "";
+        const diskCourses = readDiskCourses();
+        for (const cData of diskCourses) {
+          for (const lesson of (cData?.lessons || [])) {
+            const matched = (lesson?.videos || []).find((v: any) => v.id === videoId);
+            if (matched && (matched.directUrl || matched.url || matched.teraboxUrl)) {
+              targetUrl = matched.directUrl || matched.teraboxUrl || matched.url;
+              break;
+            }
           }
+          if (targetUrl) break;
         }
       } catch {}
     }
@@ -8690,18 +8103,14 @@ app.get("/api/video/avcaption-clean-embed", async (req: express.Request, res: ex
 
 // ----------------------------------------------------------------------------
 // API: Parent Portal - Link & Sync Students with Verified Parent UID
-// Requires authentic Firebase Auth token (e.g. Phone Auth SMS OTP or Email)
-// Real Firebase UID is used. Never creates parent_<phone> UIDs.
+// Requires authentic Supabase / platform auth token
 // ----------------------------------------------------------------------------
-app.post("/api/parents/sync-linked-students", verifyFirebaseToken, async (req: AuthenticatedRequest, res) => {
+app.post("/api/parents/sync-linked-students", verifyCloudAuthToken, async (req: AuthenticatedRequest, res) => {
   try {
     const parentUid = req.user?.uid;
     if (!parentUid) {
       return res.status(401).json({ error: "يجب تسجيل الدخول كولي أمر أولاً." });
     }
-
-    const adminInst = initFirebaseAdmin();
-    const safeDb = getSafeFirestore();
 
     // Get phone number from verified token or request body
     let rawPhone = (req.user as any)?.phone_number || req.body?.phone || "";
@@ -8712,60 +8121,25 @@ app.post("/api/parents/sync-linked-students", verifyFirebaseToken, async (req: A
       cleanPhone = cleanPhone.slice(2);
     }
 
-    // Find linked students by parent's registered phone
+    // Find linked students by parent's registered phone across disk & Supabase cloud
     const matchedStudents: any[] = [];
-
-    // Query 1: Direct parentPhone field in Firestore Admin
-    if (safeDb && cleanPhone) {
-      try {
-        const pPhoneSnap = await safeDb.collection("users")
-          .where("parentPhone", "==", cleanPhone)
-          .get();
-        pPhoneSnap.docs.forEach((d) => {
-          const data = d.data();
-          matchedStudents.push({ id: d.id, ...data });
-        });
-
-        // Query 2: Father phone
-        const fatherSnap = await safeDb.collection("users")
-          .where("fatherPhone", "==", cleanPhone)
-          .get();
-        fatherSnap.docs.forEach((d) => {
-          if (!matchedStudents.some((s) => s.id === d.id)) {
-            matchedStudents.push({ id: d.id, ...d.data() });
-          }
-        });
-
-        // Query 3: Mother phone
-        const motherSnap = await safeDb.collection("users")
-          .where("motherPhone", "==", cleanPhone)
-          .get();
-        motherSnap.docs.forEach((d) => {
-          if (!matchedStudents.some((s) => s.id === d.id)) {
-            matchedStudents.push({ id: d.id, ...d.data() });
-          }
-        });
-      } catch (e) {}
-    }
-
-    // Also check synced data collection if exists via REST
-    if (matchedStudents.length === 0 && cleanPhone) {
-      try {
-        const usersList = await fetchPlatformUsersFromFirestore();
-        if (Array.isArray(usersList)) {
-          const matched = usersList.filter(
-            (u: any) =>
-              (u.parentPhone && u.parentPhone.replace(/\s+/g, "") === cleanPhone) ||
-              (u.fatherPhone && u.fatherPhone.replace(/\s+/g, "") === cleanPhone) ||
-              (u.motherPhone && u.motherPhone.replace(/\s+/g, "") === cleanPhone)
-          );
-          matched.forEach((u) => {
-            if (!matchedStudents.some((s) => s.id === u.id)) {
-              matchedStudents.push(u);
-            }
-          });
+    if (cleanPhone) {
+      const diskUsers = readDiskUsers();
+      const cloudUsers = await fetchPlatformUsersFromCloud().catch(() => []);
+      const combinedUsers = [...diskUsers, ...(Array.isArray(cloudUsers) ? cloudUsers : [])];
+      const matched = combinedUsers.filter(
+        (u: any) =>
+          u && (
+            (u.parentPhone && String(u.parentPhone).replace(/\s+/g, "") === cleanPhone) ||
+            (u.fatherPhone && String(u.fatherPhone).replace(/\s+/g, "") === cleanPhone) ||
+            (u.motherPhone && String(u.motherPhone).replace(/\s+/g, "") === cleanPhone)
+          )
+      );
+      matched.forEach((u) => {
+        if (!matchedStudents.some((s) => s.id === u.id)) {
+          matchedStudents.push(u);
         }
-      } catch (e) {}
+      });
     }
 
     if (matchedStudents.length === 0) {
@@ -8776,33 +8150,9 @@ app.post("/api/parents/sync-linked-students", verifyFirebaseToken, async (req: A
 
     const linkedStudentIds = matchedStudents.map((s) => s.id);
 
-    // Set role in Custom Claims if Admin service account exists
-    if (hasAdminServiceAccount() && adminInst) {
-      try {
-        await getAuth(adminInst).setCustomUserClaims(parentUid, {
-          role: "parent",
-        });
-      } catch (e) {}
-    }
-
-    // Store relationship strictly in parents/{parentUid} -> linkedStudentIds[]
-    if (safeDb) {
-      try {
-        await safeDb.collection("parents").doc(parentUid).set(
-          {
-            parentUid,
-            parentPhone: cleanPhone,
-            linkedStudentIds,
-            updatedAt: FieldValue.serverTimestamp(),
-          },
-          { merge: true }
-        );
-      } catch (e) {}
-    }
-
     const primaryStudent = matchedStudents[0];
     const parentUser = {
-      id: parentUid, // Real Firebase UID
+      id: parentUid,
       name: `ولي أمر (${primaryStudent.name || primaryStudent.firstName || "الطالب"})`,
       email: (req.user as any)?.email || `parent_${parentUid.slice(0, 8)}@al-motafalsifa.internal`,
       phone: cleanPhone,
@@ -8831,7 +8181,7 @@ app.post("/api/parents/sync-linked-students", verifyFirebaseToken, async (req: A
 // Verifies: authenticated parent UID + linkedStudents + studentId
 // If not linked: 403 Forbidden!
 // ----------------------------------------------------------------------------
-app.post("/api/parents/student-details", verifyFirebaseToken, async (req: AuthenticatedRequest, res) => {
+app.post("/api/parents/student-details", verifyCloudAuthToken, async (req: AuthenticatedRequest, res) => {
   try {
     const parentUid = req.user?.uid;
     const { studentId } = req.body || {};
@@ -8840,24 +8190,14 @@ app.post("/api/parents/student-details", verifyFirebaseToken, async (req: Authen
       return res.status(400).json({ error: "معرف الطالب مطلوب." });
     }
 
-    const safeDb = getSafeFirestore();
     const isStaff = isStaffUser(req.user);
 
-    // Fetch student doc (disk first or Firestore)
+    // Fetch student doc (disk first or Supabase cloud)
     let studentData: any = readDiskUsers().find((u: any) => u && u.id === studentId && isBelongingToMotafalsifa(u)) || null;
-    if (!studentData && safeDb) {
-      try {
-        const studentDoc = await safeDb.collection("users").doc(studentId).get();
-        if (studentDoc.exists) {
-          const data = { id: studentDoc.id, ...studentDoc.data() };
-          if (isBelongingToMotafalsifa(data)) studentData = data;
-        }
-      } catch (e) {}
-    }
 
     if (!studentData) {
       try {
-        const usersList = await fetchPlatformUsersFromFirestore();
+        const usersList = await fetchPlatformUsersFromCloud();
         if (Array.isArray(usersList)) {
           studentData = usersList.find((u: any) => u.id === studentId && isBelongingToMotafalsifa(u)) || null;
         }
@@ -8868,33 +8208,20 @@ app.post("/api/parents/student-details", verifyFirebaseToken, async (req: Authen
       return res.status(404).json({ error: "بيانات الطالب غير موجودة." });
     }
 
-    // Verify relationship strictly even when safeDb is absent!
+    // Verify relationship strictly on server
     if (!isStaff && req.user?.uid !== studentId) {
       let authorized = false;
-      if (safeDb) {
-        try {
-          const parentDoc = await safeDb.collection("parents").doc(parentUid).get();
-          if (parentDoc.exists) {
-            const linkedStudentIds = parentDoc.data()?.linkedStudentIds || [];
-            if (Array.isArray(linkedStudentIds) && linkedStudentIds.includes(studentId)) {
-              authorized = true;
-            }
-          }
-        } catch {}
-      }
-      if (!authorized) {
-        const rawUserPhone = (req.user as any)?.phone_number || (req.user as any)?.phone || "";
-        const normParentPhone = String(rawUserPhone).replace(/\D/g, "").replace(/^20/, "0");
-        const candidatePhones = [
-          studentData.parentPhone,
-          studentData.fatherPhone,
-          studentData.motherPhone,
-        ]
-          .filter(Boolean)
-          .map((p: any) => String(p).replace(/\D/g, "").replace(/^20/, "0"));
-        if (normParentPhone && candidatePhones.some((cp) => cp && (cp === normParentPhone || cp.endsWith(normParentPhone.slice(-10))))) {
-          authorized = true;
-        }
+      const rawUserPhone = (req.user as any)?.phone_number || (req.user as any)?.phone || "";
+      const normParentPhone = String(rawUserPhone).replace(/\D/g, "").replace(/^20/, "0");
+      const candidatePhones = [
+        studentData.parentPhone,
+        studentData.fatherPhone,
+        studentData.motherPhone,
+      ]
+        .filter(Boolean)
+        .map((p: any) => String(p).replace(/\D/g, "").replace(/^20/, "0"));
+      if (normParentPhone && candidatePhones.some((cp) => cp && (cp === normParentPhone || cp.endsWith(normParentPhone.slice(-10))))) {
+        authorized = true;
       }
       if (!authorized) {
         return res.status(403).json({ error: "غير مصرح: ليس لديك إذن للاطلاع على بيانات هذا الطالب." });
@@ -8902,16 +8229,7 @@ app.post("/api/parents/student-details", verifyFirebaseToken, async (req: Authen
     }
 
     // Fetch verified submissions for this student
-    let submissions: any[] = [];
-    if (safeDb) {
-      try {
-        const subsSnap = await safeDb.collection("submissions").where("studentId", "==", studentId).get();
-        submissions = subsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      } catch {}
-    }
-    if (submissions.length === 0) {
-      submissions = Array.from(inMemorySubmissionsStore.values()).filter((s) => s.studentId === studentId);
-    }
+    const submissions = Array.from(inMemorySubmissionsStore.values()).filter((s) => s.studentId === studentId);
 
     res.json({
       success: true,
@@ -8938,7 +8256,7 @@ try {
 // ----------------------------------------------------------------------------
 // API: Secure Student Exam Submission & Server-Side Verification
 // ----------------------------------------------------------------------------
-app.post("/api/exams/submit", verifyFirebaseToken, async (req: AuthenticatedRequest, res) => {
+app.post("/api/exams/submit", verifyCloudAuthToken, async (req: AuthenticatedRequest, res) => {
   try {
     const tokenUser = req.user!;
     const {
@@ -9016,44 +8334,9 @@ app.post("/api/exams/submit", verifyFirebaseToken, async (req: AuthenticatedRequ
     // 2. Client-reported prior completed attempts
     const clientPrior = Math.max(0, Number(priorAttemptsCount) || 0);
 
-    // 3. Query Firestore safely ONLY if Firebase Admin credentials are valid
-    const safeDb = getSafeFirestore();
-    let firestoreAttempts = 0;
-    let lastFirestoreSub: any = null;
-    if (safeDb) {
-      try {
-        const userDoc = await safeDb.collection("users").doc(studentUid).get();
-        if (userDoc.exists) {
-          const userData = userDoc.data();
-          studentName =
-            (userData?.name ||
-            userData?.firstName
-              ? `${userData?.firstName || ""} ${userData?.lastName || ""}`.trim()
-              : studentName) || studentName;
-          studentPhone = userData?.phone || studentPhone;
-          parentPhone =
-            userData?.parentPhone || userData?.fatherPhone || userData?.motherPhone || parentPhone;
-        }
-
-        const existingSnap = await safeDb
-          .collection("submissions")
-          .where("studentId", "==", studentUid)
-          .where("examId", "==", examId)
-          .get();
-
-        firestoreAttempts = existingSnap.size;
-        if (!existingSnap.empty) {
-          const lastDoc = existingSnap.docs[existingSnap.docs.length - 1];
-          lastFirestoreSub = { id: lastDoc.id, ...lastDoc.data() };
-        }
-      } catch (fsErr: any) {
-        // Safe skip
-      }
-    }
-
-    const totalPriorAttempts = Math.max(inMemoryAttempts, firestoreAttempts, clientPrior);
-    if (totalPriorAttempts >= effectiveMaxAttempts && (lastFirestoreSub || lastInMemorySub)) {
-      const priorSub = lastFirestoreSub || lastInMemorySub;
+    const totalPriorAttempts = Math.max(inMemoryAttempts, clientPrior);
+    if (totalPriorAttempts >= effectiveMaxAttempts && lastInMemorySub) {
+      const priorSub = lastInMemorySub;
       return res.json({
         success: true,
         alreadySubmitted: true,
@@ -9072,39 +8355,13 @@ app.post("/api/exams/submit", verifyFirebaseToken, async (req: AuthenticatedRequ
     // ------------------------------------------------------------------------
     let matchedExam = findExamLocally(examId, courseId);
 
-    if (!matchedExam && safeDb) {
+    if (!matchedExam) {
       try {
-        const examDoc = await safeDb.collection("exams").doc(examId).get();
-        if (examDoc.exists) {
-          matchedExam = examDoc.data();
-        } else if (courseId) {
-          const courseDoc = await safeDb.collection("courses").doc(courseId).get();
-          if (courseDoc.exists) {
-            const courseData = courseDoc.data();
-            const courseExams = courseData?.exams || [];
-            matchedExam = courseExams.find((e: any) => e.id === examId);
-            if (!matchedExam && Array.isArray(courseData?.lessons)) {
-              for (const l of courseData.lessons) {
-                if (Array.isArray(l?.exams)) {
-                  matchedExam = l.exams.find((e: any) => e.id === examId);
-                  if (matchedExam) break;
-                }
-                if (!matchedExam && Array.isArray(l?.videos)) {
-                  for (const v of l.videos) {
-                    if (v?.quiz && (v.quiz.id === examId || v.quizId === examId)) {
-                      matchedExam = v.quiz;
-                      break;
-                    }
-                  }
-                }
-                if (matchedExam) break;
-              }
-            }
-          }
+        const cloudExamsDoc = await fetchCloudDocData("exams").catch(() => null);
+        if (Array.isArray(cloudExamsDoc)) {
+          matchedExam = cloudExamsDoc.find((e: any) => e && e.id === examId) || null;
         }
-      } catch (e: any) {
-        // Safe skip
-      }
+      } catch {}
     }
 
     if (!matchedExam || !Array.isArray(matchedExam.questions) || matchedExam.questions.length === 0) {
@@ -9227,7 +8484,7 @@ app.post("/api/exams/submit", verifyFirebaseToken, async (req: AuthenticatedRequ
       );
       filteredSubs.unshift(submissionData);
       writeDiskSubmissions(filteredSubs);
-      syncToFirestoreRest("submissions", filteredSubs).catch(() => {});
+      syncToCloudRest("submissions", filteredSubs).catch(() => {});
     } catch (diskErr) {}
 
     // Also update student's examResults in disk users.json so lesson locks & teacher reports update immediately
@@ -9259,18 +8516,9 @@ app.post("/api/exams/submit", verifyFirebaseToken, async (req: AuthenticatedRequ
           },
         };
         writeDiskUsers(diskUsers);
-        syncToFirestoreRest("users", diskUsers).catch(() => {});
+        syncToCloudRest("users", diskUsers).catch(() => {});
       }
     } catch (userUpdateErr) {}
-
-    // Persist to Firestore Admin if service account credentials are valid
-    if (safeDb) {
-      try {
-        await safeDb.collection("submissions").doc(submissionId).set(submissionData);
-      } catch (saveErr: any) {
-        // Handled in-memory & disk
-      }
-    }
 
     return res.json({
       success: true,
@@ -9293,7 +8541,7 @@ app.post("/api/exams/submit", verifyFirebaseToken, async (req: AuthenticatedRequ
 // ----------------------------------------------------------------------------
 // API: Fetch Exam Review Solutions (ONLY after student submits or for Staff)
 // ----------------------------------------------------------------------------
-app.get("/api/exams/:examId/review-solutions", verifyFirebaseToken, async (req: AuthenticatedRequest, res) => {
+app.get("/api/exams/:examId/review-solutions", verifyCloudAuthToken, async (req: AuthenticatedRequest, res) => {
   try {
     const { examId } = req.params;
     const courseId = typeof req.query.courseId === "string" ? req.query.courseId : undefined;
@@ -9340,7 +8588,7 @@ app.get("/api/exams/:examId/review-solutions", verifyFirebaseToken, async (req: 
 // ----------------------------------------------------------------------------
 // API: Get & Save Exam Submissions (for Teacher Essay Grading & Reports)
 // ----------------------------------------------------------------------------
-app.get("/api/submissions", verifyFirebaseToken, async (req: AuthenticatedRequest, res) => {
+app.get("/api/submissions", verifyCloudAuthToken, async (req: AuthenticatedRequest, res) => {
   try {
     const diskSubs = readDiskSubmissions();
     const submissions = isStaffUser(req.user)
@@ -9352,7 +8600,7 @@ app.get("/api/submissions", verifyFirebaseToken, async (req: AuthenticatedReques
   }
 });
 
-app.post("/api/submissions/save", verifyFirebaseToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
+app.post("/api/submissions/save", verifyCloudAuthToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
   try {
     const incoming = Array.isArray(req.body?.submissions) ? req.body.submissions : [];
     if (incoming.length === 0) {
@@ -9374,7 +8622,7 @@ app.post("/api/submissions/save", verifyFirebaseToken, requireRestrictedTeacher,
     }
     const merged = Array.from(byId.values());
     writeDiskSubmissions(merged);
-    syncToFirestoreRest("submissions", merged).catch(() => {});
+    syncToCloudRest("submissions", merged).catch(() => {});
     return res.json({ success: true, count: merged.length });
   } catch (err: any) {
     return res.status(500).json({ error: "فشل حفظ تسليمات الامتحانات." });
@@ -9384,16 +8632,9 @@ app.post("/api/submissions/save", verifyFirebaseToken, requireRestrictedTeacher,
 // ----------------------------------------------------------------------------
 // API: Teacher Dashboard Submissions Feed
 // ----------------------------------------------------------------------------
-app.post("/api/teacher/dashboard", verifyFirebaseToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
+app.post("/api/teacher/dashboard", verifyCloudAuthToken, requireRestrictedTeacher, async (req: AuthenticatedRequest, res) => {
   try {
-    const safeDb = getSafeFirestore();
-    let submissions: any[] = [];
-    if (safeDb) {
-      try {
-        const snap = await safeDb.collection("submissions").get();
-        submissions = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      } catch (e) {}
-    }
+    let submissions: any[] = readDiskSubmissions();
     if (submissions.length === 0) {
       submissions = Array.from(inMemorySubmissionsStore.values());
     }
@@ -9404,12 +8645,12 @@ app.post("/api/teacher/dashboard", verifyFirebaseToken, requireRestrictedTeacher
 });
 
 // ============================================================================
-// 5. AI SERVICES (PROTECTED: All endpoints require verifyFirebaseToken)
+// 5. AI SERVICES (PROTECTED: All endpoints require verifyCloudAuthToken)
 // Gemini API Key is NEVER exposed to the browser.
 // ============================================================================
 
 // API: AI Chat Tutor
-app.post("/api/chat", verifyFirebaseToken, rateLimiter(25, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
+app.post("/api/chat", verifyCloudAuthToken, rateLimiter(25, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
   try {
     const { message, branch, subject, history } = req.body;
     const cleanMessage = sanitizeTextInput(message, 3000);
@@ -9451,7 +8692,7 @@ app.post("/api/chat", verifyFirebaseToken, rateLimiter(25, 5 * 60 * 1000), async
 });
 
 // API: Lesson Summarizer
-app.post("/api/summarize", verifyFirebaseToken, rateLimiter(20, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
+app.post("/api/summarize", verifyCloudAuthToken, rateLimiter(20, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
   try {
     const { topic, subject, branch, extraNotes } = req.body;
     const cleanTopic = sanitizeTextInput(topic, 500);
@@ -9491,7 +8732,7 @@ ${extraNotes ? `ملاحظات إضافية من الطالب: ${sanitizeTextInp
 });
 
 // API: Exam Questions Generator
-app.post("/api/generate-exam", verifyFirebaseToken, rateLimiter(15, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
+app.post("/api/generate-exam", verifyCloudAuthToken, rateLimiter(15, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
   try {
     const { subject, chapter, difficulty, questionCount } = req.body;
     const ai = getAI();
@@ -9528,7 +8769,7 @@ app.post("/api/generate-exam", verifyFirebaseToken, rateLimiter(15, 5 * 60 * 100
 });
 
 // API: Step-by-step Problem Solver
-app.post("/api/solve-problem", verifyFirebaseToken, rateLimiter(15, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
+app.post("/api/solve-problem", verifyCloudAuthToken, rateLimiter(15, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
   try {
     const { problemText, subject, branch } = req.body;
     const cleanProblem = sanitizeTextInput(problemText, 4000);
@@ -9566,7 +8807,7 @@ app.post("/api/solve-problem", verifyFirebaseToken, rateLimiter(15, 5 * 60 * 100
 });
 
 // API: Customized Study Plan Generator
-app.post("/api/study-plan", verifyFirebaseToken, rateLimiter(10, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
+app.post("/api/study-plan", verifyCloudAuthToken, rateLimiter(10, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
   try {
     const { branch, hoursPerDay, focusSubjects, weeks } = req.body;
     const ai = getAI();
@@ -9597,7 +8838,7 @@ app.post("/api/study-plan", verifyFirebaseToken, rateLimiter(10, 5 * 60 * 1000),
 });
 
 // API: Psychological Support & Daily Booster
-app.all("/api/daily-boost", verifyFirebaseToken, rateLimiter(20, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
+app.all("/api/daily-boost", verifyCloudAuthToken, rateLimiter(20, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
   try {
     const studentName = req.body?.studentName || req.query?.studentName || "بطل المنصة";
     const currentMood = req.body?.currentMood || req.query?.currentMood || "الاستعداد للامتحانات والمثابرة";
@@ -9625,7 +8866,7 @@ app.all("/api/daily-boost", verifyFirebaseToken, rateLimiter(20, 5 * 60 * 1000),
 });
 
 // API: Analyze Uploaded Textbook (PDF or text extract) & Extract Lessons
-app.post("/api/analyze-book", verifyFirebaseToken, rateLimiter(10, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
+app.post("/api/analyze-book", verifyCloudAuthToken, rateLimiter(10, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
   try {
     const { bookName, bookText, pdfBase64, branch, subject } = req.body;
     if (!bookText && !pdfBase64) {
@@ -9715,7 +8956,7 @@ ${sanitizeTextInput(bookText || "", 35000)}
 });
 
 // API: Generate Dedicated Exams for a Specific Lesson (MCQ + Essay)
-app.post("/api/generate-book-exams", verifyFirebaseToken, rateLimiter(10, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
+app.post("/api/generate-book-exams", verifyCloudAuthToken, rateLimiter(10, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
   try {
     const {
       lessonTitle,
@@ -9851,7 +9092,7 @@ ${bookReferenceText ? `\n- مقتطف من الكتاب للاستناد علي�
 });
 
 // API: Instant AI Grading for Essay Questions
-app.post("/api/grade-essay-answer", verifyFirebaseToken, rateLimiter(25, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
+app.post("/api/grade-essay-answer", verifyCloudAuthToken, rateLimiter(25, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
   try {
     const {
       questionText,
@@ -9972,7 +9213,7 @@ import {
 
 /**
  * Authoritative Server-Side Course Price Lookup (Anti-Price-Tampering Protection)
- * Reads the course directly from the server database (courses.json / Firestore)
+ * Reads the course directly from the server database (courses.json / Supabase)
  * so a student can NEVER manipulate coursePrice in browser DevTools or network requests.
  */
 async function getAuthoritativeCourseFromDB(
@@ -10001,7 +9242,7 @@ async function getAuthoritativeCourseFromDB(
   const diskCourses = readDiskCourses();
   let matchedCourse = diskCourses.find((c: any) => c && c.id === courseId) || null;
 
-  // 2. Fallback to Cloud Firestore courses if not yet in disk cache
+  // 2. Fallback to Supabase Cloud courses if not yet in disk cache
   if (!matchedCourse) {
     try {
       const cloudCourses = await fetchCloudCourses();
@@ -10054,7 +9295,7 @@ app.post("/api/coupons/validate", rateLimiter(40, 5 * 60 * 1000), async (req, re
 });
 
 // API: List All Coupons (Staff)
-app.get("/api/coupons", verifyFirebaseToken, requireRestrictedTeacher, (_req, res) => {
+app.get("/api/coupons", verifyCloudAuthToken, requireRestrictedTeacher, (_req, res) => {
   try {
     const couponsList = Array.from(couponsStore.values());
     res.json({ coupons: couponsList });
@@ -10064,7 +9305,7 @@ app.get("/api/coupons", verifyFirebaseToken, requireRestrictedTeacher, (_req, re
 });
 
 // API: Create New Coupon (Staff)
-app.post("/api/coupons", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+app.post("/api/coupons", verifyCloudAuthToken, requireRestrictedTeacher, async (req, res) => {
   try {
     const { code, discountType, discountValue, maxUses, courseIds, minCoursePrice, expiresAt, note } = req.body;
     const cleanCode = (code || "").trim().toUpperCase();
@@ -10091,16 +9332,7 @@ app.post("/api/coupons", verifyFirebaseToken, requireRestrictedTeacher, async (r
     };
 
     couponsStore.set(cleanCode, newCoupon as any);
-
-    // Sync to Firestore
-    const safeDb = getSafeFirestore();
-    if (safeDb) {
-      try {
-        await safeDb.collection("coupons").doc(newCoupon.id).set(newCoupon, { merge: true });
-      } catch (e) {
-        console.warn("Firestore coupon save skipped:", e);
-      }
-    }
+    syncToCloudRest("coupons", Array.from(couponsStore.values())).catch(() => {});
 
     res.json({ success: true, coupon: newCoupon });
   } catch (err: any) {
@@ -10109,7 +9341,7 @@ app.post("/api/coupons", verifyFirebaseToken, requireRestrictedTeacher, async (r
 });
 
 // API: Toggle Coupon Status (Staff)
-app.patch("/api/coupons/:code/toggle", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+app.patch("/api/coupons/:code/toggle", verifyCloudAuthToken, requireRestrictedTeacher, async (req, res) => {
   try {
     const targetCode = (req.params.code || "").trim().toUpperCase();
     const coupon = couponsStore.get(targetCode);
@@ -10118,13 +9350,7 @@ app.patch("/api/coupons/:code/toggle", verifyFirebaseToken, requireRestrictedTea
     }
     coupon.isActive = !coupon.isActive;
     couponsStore.set(targetCode, coupon);
-
-    const safeDb = getSafeFirestore();
-    if (safeDb) {
-      try {
-        await safeDb.collection("coupons").doc(coupon.id).set({ isActive: coupon.isActive }, { merge: true });
-      } catch {}
-    }
+    syncToCloudRest("coupons", Array.from(couponsStore.values())).catch(() => {});
 
     res.json({ success: true, isActive: coupon.isActive });
   } catch (err: any) {
@@ -10133,18 +9359,13 @@ app.patch("/api/coupons/:code/toggle", verifyFirebaseToken, requireRestrictedTea
 });
 
 // API: Delete Coupon (Staff)
-app.delete("/api/coupons/:code", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+app.delete("/api/coupons/:code", verifyCloudAuthToken, requireRestrictedTeacher, async (req, res) => {
   try {
     const targetCode = (req.params.code || "").trim().toUpperCase();
     const coupon = couponsStore.get(targetCode);
     if (coupon) {
       couponsStore.delete(targetCode);
-      const safeDb = getSafeFirestore();
-      if (safeDb) {
-        try {
-          await safeDb.collection("coupons").doc(coupon.id).delete();
-        } catch {}
-      }
+      syncToCloudRest("coupons", Array.from(couponsStore.values())).catch(() => {});
     }
     res.json({ success: true });
   } catch (err: any) {
@@ -10153,7 +9374,7 @@ app.delete("/api/coupons/:code", verifyFirebaseToken, requireRestrictedTeacher, 
 });
 
 // API: Create Fawaterak Invoice
-app.post("/api/fawaterak/create-invoice", verifyFirebaseToken, rateLimiter(20, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
+app.post("/api/fawaterak/create-invoice", verifyCloudAuthToken, rateLimiter(20, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
   try {
     const {
       courseId,
@@ -10231,19 +9452,8 @@ app.all("/api/fawaterak/webhook", async (req, res) => {
     const isPaid = invoiceStatus === "paid" || invoiceStatus === "success";
 
     if (isPaid && invoiceId) {
-      // Look up invoice from local cache or firestore
-      let invoice = invoicesStore.get(String(invoiceId));
-      if (!invoice) {
-        const safeDb = getSafeFirestore();
-        if (safeDb) {
-          try {
-            const doc = await safeDb.collection("fawaterak_invoices").doc(String(invoiceId)).get();
-            if (doc.exists) {
-              invoice = doc.data() as any;
-            }
-          } catch {}
-        }
-      }
+      // Look up invoice from local cache
+      const invoice = invoicesStore.get(String(invoiceId));
 
       const studentId = invoice?.studentId || payload.studentId || payload.data?.customer?.id;
       const courseId = invoice?.courseId || payload.courseId || payload.reference_id;
@@ -10440,18 +9650,14 @@ app.get("/api/fawaterak/check-status", async (req, res) => {
     const invoice = invoicesStore.get(String(invoiceId));
     let isPaid = invoice?.status === "paid";
 
-    // Also check Firestore user enrollment
+    // Also check disk / cloud user enrollment
     if (!isPaid && studentId && courseId) {
-      const safeDb = getSafeFirestore();
-      if (safeDb) {
-        try {
-          const userDoc = await safeDb.collection("users").doc(String(studentId)).get();
-          const enrolled = userDoc.data()?.enrolledCourseIds || [];
-          if (enrolled.includes(String(courseId))) {
-            isPaid = true;
-          }
-        } catch {}
-      }
+      try {
+        const diskUser = readDiskUsers().find((u: any) => u && String(u.id) === String(studentId));
+        if (Array.isArray(diskUser?.enrolledCourseIds) && diskUser.enrolledCourseIds.includes(String(courseId))) {
+          isPaid = true;
+        }
+      } catch {}
     }
 
     res.json({
@@ -10466,7 +9672,7 @@ app.get("/api/fawaterak/check-status", async (req, res) => {
 });
 
 // API: List Fawaterak Invoices (Admin)
-app.get("/api/fawaterak/invoices", verifyFirebaseToken, requireAdmin, (_req, res) => {
+app.get("/api/fawaterak/invoices", verifyCloudAuthToken, requireAdmin, (_req, res) => {
   try {
     const invoicesList = Array.from(invoicesStore.values()).sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
@@ -10478,7 +9684,7 @@ app.get("/api/fawaterak/invoices", verifyFirebaseToken, requireAdmin, (_req, res
 });
 
 // API: Weekly Course Sales & Revenue Breakdown (Admin Technical Support Only)
-app.get("/api/admin/weekly-sales", verifyFirebaseToken, requireAdmin, (_req, res) => {
+app.get("/api/admin/weekly-sales", verifyCloudAuthToken, requireAdmin, (_req, res) => {
   try {
     const courses = readDiskCourses();
     const courseById = new Map<string, any>();
@@ -10682,7 +9888,7 @@ app.get("/api/admin/weekly-sales", verifyFirebaseToken, requireAdmin, (_req, res
 });
 
 // API: Fawaterak Gateway Activation URLs & Config (Admin)
-app.get("/api/fawaterak/activation-info", verifyFirebaseToken, requireAdmin, (req, res) => {
+app.get("/api/fawaterak/activation-info", verifyCloudAuthToken, requireAdmin, (req, res) => {
   const currentBase = getAppBaseUrl(req);
   return res.json({
     platformUrl: "https://motafalsifa.vercel.app",
@@ -10712,7 +9918,7 @@ app.get("/api/fawaterak/activation-info", verifyFirebaseToken, requireAdmin, (re
 });
 
 // API: Update Fawaterak Keys (Admin)
-app.post("/api/fawaterak/update-keys", verifyFirebaseToken, requireAdmin, (req, res) => {
+app.post("/api/fawaterak/update-keys", verifyCloudAuthToken, requireAdmin, (req, res) => {
   try {
     const { hashKey, providerKey } = req.body || {};
     const updated = updateFawaterakConfig(hashKey, providerKey);
@@ -10749,7 +9955,7 @@ app.all(["/api/gateway/sms-webhook", "/api/wallet/sms-webhook"], async (req, res
 });
 
 // 2. Student Create Wallet / InstaPay Order (With Authoritative Database Price Protection & Receipt Image Support)
-app.post("/api/gateway/create-order", verifyFirebaseToken, rateLimiter(30, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
+app.post("/api/gateway/create-order", verifyCloudAuthToken, rateLimiter(30, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
   try {
     const {
       studentId,
@@ -10843,7 +10049,7 @@ app.post("/api/gateway/create-order", verifyFirebaseToken, rateLimiter(30, 5 * 6
             : [finalCourseId];
         diskUsers[uIdx].enrolledCourseIds = Array.from(new Set([...currentCourses, ...coursesToAdd]));
         writeDiskUsers(diskUsers);
-        syncToFirestoreRest("users", diskUsers).catch(() => {});
+        syncToCloudRest("users", diskUsers).catch(() => {});
       }
     }
 
@@ -10857,7 +10063,7 @@ app.post("/api/gateway/create-order", verifyFirebaseToken, rateLimiter(30, 5 * 6
 // ============================================================================
 // 2b. TAMPER-PROOF DATABASE COURSE SUBSCRIPTION ENDPOINT (/api/courses/subscribe-db)
 // Verifies course price, discount coupon, wallet balance, and purchase cards
-// strictly on the server database (users.json + Firestore) to prevent tampering.
+// strictly on the server database (users.json + Supabase) to prevent tampering.
 // ============================================================================
 const ACCESS_CODES_FILE = path.join(DATA_DIR, "access_codes.json");
 
@@ -10904,7 +10110,7 @@ function saveServerAccessCodes(codes: any[]) {
     settings.accessCodes = codes;
     writeDiskSettings(settings);
   } catch {}
-  syncToFirestoreRest("access_codes", codes).catch(() => {});
+  syncToCloudRest("access_codes", codes).catch(() => {});
 }
 
 // Helper: Resolve the student's authoritative existing account balance across all DB layers
@@ -10923,31 +10129,12 @@ async function resolveStudentAccountRecordFromDB(
     return u.id === studentId || (cleanPhone.length >= 10 && uPhone === cleanPhone);
   });
 
-  let firestoreUserDoc: any = null;
-  // 1. Check individual Firestore document `users/{studentId}` via REST API
-  if (studentId) {
-    try {
-      const docUrl = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/users/${encodeURIComponent(studentId)}?key=${FIREBASE_API_KEY}`;
-      const docRes = await fetch(docUrl);
-      if (docRes.ok) {
-        const docJson = await docRes.json();
-        if (docJson && docJson.fields) {
-          const parsed: Record<string, any> = {};
-          for (const [k, v] of Object.entries(docJson.fields)) {
-            parsed[k] = unwrapFirestoreValue(v);
-          }
-          firestoreUserDoc = parsed;
-        }
-      }
-    } catch {}
-  }
-
-  // 2. Check Firestore `al_motafalsifa_data/users` if needed
+  // Check Supabase Cloud users if not yet on disk
   let cloudUserFromList: any = null;
-  if (uIdx === -1 && !firestoreUserDoc) {
+  if (uIdx === -1) {
     try {
-      const fsUsers = await fetchPlatformUsersFromFirestore();
-      cloudUserFromList = fsUsers.find(
+      const cloudUsers = await fetchPlatformUsersFromCloud();
+      cloudUserFromList = cloudUsers.find(
         (u: any) =>
           u &&
           (u.id === studentId ||
@@ -10958,14 +10145,12 @@ async function resolveStudentAccountRecordFromDB(
 
   const diskUser = uIdx !== -1 ? diskUsers[uIdx] : null;
   const hasDiskBalance = diskUser && typeof diskUser.walletBalance === "number";
-  const hasFirestoreDocBalance = firestoreUserDoc && typeof firestoreUserDoc.walletBalance === "number";
   const hasCloudListBalance = cloudUserFromList && typeof cloudUserFromList.walletBalance === "number";
-  const hasServerBalanceRecord = Boolean(hasDiskBalance || hasFirestoreDocBalance || hasCloudListBalance);
+  const hasServerBalanceRecord = Boolean(hasDiskBalance || hasCloudListBalance);
 
   // Determine the student's existing account balance
   const candidates: number[] = [];
   if (hasDiskBalance) candidates.push(Math.max(0, Number(diskUser.walletBalance) || 0));
-  if (hasFirestoreDocBalance) candidates.push(Math.max(0, Number(firestoreUserDoc.walletBalance) || 0));
   if (hasCloudListBalance) candidates.push(Math.max(0, Number(cloudUserFromList.walletBalance) || 0));
 
   let resolvedBalance = 0;
@@ -10974,11 +10159,10 @@ async function resolveStudentAccountRecordFromDB(
     resolvedBalance = Math.max(...candidates);
   }
 
-  // MergeenrolledCourseIds across sources
+  // Merge enrolledCourseIds across sources
   const mergedEnrolled = Array.from(
     new Set([
       ...(Array.isArray(diskUser?.enrolledCourseIds) ? diskUser.enrolledCourseIds : []),
-      ...(Array.isArray(firestoreUserDoc?.enrolledCourseIds) ? firestoreUserDoc.enrolledCourseIds : []),
       ...(Array.isArray(cloudUserFromList?.enrolledCourseIds) ? cloudUserFromList.enrolledCourseIds : []),
     ])
   );
@@ -10986,17 +10170,14 @@ async function resolveStudentAccountRecordFromDB(
   if (uIdx === -1) {
     const newStudentRecord = {
       ...(cloudUserFromList || {}),
-      ...(firestoreUserDoc || {}),
       id: studentId,
-      name: firestoreUserDoc?.name || cloudUserFromList?.name || studentName || "طالب المنصة",
-      phone: firestoreUserDoc?.phone || cloudUserFromList?.phone || studentPhone || "",
-      role: firestoreUserDoc?.role || cloudUserFromList?.role || "student",
+      name: cloudUserFromList?.name || studentName || "طالب المنصة",
+      phone: cloudUserFromList?.phone || studentPhone || "",
+      role: cloudUserFromList?.role || "student",
       walletBalance: resolvedBalance,
-      walletTransactions:
-        firestoreUserDoc?.walletTransactions || cloudUserFromList?.walletTransactions || [],
+      walletTransactions: cloudUserFromList?.walletTransactions || [],
       enrolledCourseIds: mergedEnrolled,
       registeredAt:
-        firestoreUserDoc?.registeredAt ||
         cloudUserFromList?.registeredAt ||
         new Date().toISOString().split("T")[0],
     };
@@ -11016,7 +10197,7 @@ async function resolveStudentAccountRecordFromDB(
   };
 }
 
-app.get("/api/courses/:courseId/enrollment-status", verifyFirebaseToken, async (req: AuthenticatedRequest, res) => {
+app.get("/api/courses/:courseId/enrollment-status", verifyCloudAuthToken, async (req: AuthenticatedRequest, res) => {
   try {
     const { courseId } = req.params;
     const requestedStudentId = String(req.query.studentId || req.user?.uid || "").trim();
@@ -11059,7 +10240,7 @@ app.get("/api/courses/:courseId/enrollment-status", verifyFirebaseToken, async (
   }
 });
 
-app.post("/api/courses/subscribe-db", verifyFirebaseToken, rateLimiter(35, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
+app.post("/api/courses/subscribe-db", verifyCloudAuthToken, rateLimiter(35, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
   try {
     const {
       method, // 'coupon_100' | 'wallet_balance' | 'purchase_card'
@@ -11107,7 +10288,7 @@ app.post("/api/courses/subscribe-db", verifyFirebaseToken, rateLimiter(35, 5 * 6
       validatedCouponObj = couponCheck.coupon;
     }
 
-    // 3. Locate student record & existing account balance in server database (users.json + Firestore)
+    // 3. Locate student record & existing account balance in server database (users.json + Supabase)
     const { diskUsers, uIdx, studentRecord, resolvedBalance } =
       await resolveStudentAccountRecordFromDB(
         studentId,
@@ -11147,7 +10328,7 @@ app.post("/api/courses/subscribe-db", verifyFirebaseToken, rateLimiter(35, 5 * 6
       studentRecord.updatedAt = nowIso;
       diskUsers[uIdx] = studentRecord;
       writeDiskUsers(diskUsers);
-      syncToFirestoreRest("users", diskUsers).catch(() => {});
+      syncToCloudRest("users", diskUsers).catch(() => {});
 
       await unlockCourseForStudent({
         studentId: studentRecord.id,
@@ -11218,23 +10399,7 @@ app.post("/api/courses/subscribe-db", verifyFirebaseToken, rateLimiter(35, 5 * 6
 
       diskUsers[uIdx] = studentRecord;
       writeDiskUsers(diskUsers);
-      syncToFirestoreRest("users", diskUsers).catch(() => {});
-
-      // Also update the student's individual Firestore user document `users/{studentId}` directly
-      const safeDb = getSafeFirestore();
-      if (safeDb && studentRecord.id) {
-        try {
-          await safeDb.collection("users").doc(studentRecord.id).set(
-            {
-              walletBalance: newBalance,
-              walletTransactions: studentRecord.walletTransactions,
-              enrolledCourseIds: nextEnrolled,
-              updatedAt: nowIso,
-            },
-            { merge: true }
-          );
-        } catch {}
-      }
+      syncToCloudRest("users", diskUsers).catch(() => {});
 
       await unlockCourseForStudent({
         studentId: studentRecord.id,
@@ -11269,10 +10434,10 @@ app.post("/api/courses/subscribe-db", verifyFirebaseToken, rateLimiter(35, 5 * 6
         return res.status(400).json({ error: "الرجاء إدخال كود كارت شراء الكورس أولاً." });
       }
 
-      // SECURITY: Only validate against authoritative server & Firestore access codes (never merge untrusted clientKnownCodes)
+      // SECURITY: Only validate against authoritative server & Supabase access codes (never merge untrusted clientKnownCodes)
       let serverCodes = loadServerAccessCodes();
 
-      // Also check Firestore al_motafalsifa_data/access_codes if code not yet in local list
+      // Also check Supabase access_codes if code not yet in local list
       let codeIdx = serverCodes.findIndex(
         (c: any) =>
           String(c.code || "").trim().toUpperCase() === cleanCardCode &&
@@ -11281,31 +10446,25 @@ app.post("/api/courses/subscribe-db", verifyFirebaseToken, rateLimiter(35, 5 * 6
 
       if (codeIdx === -1) {
         try {
-          const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/al_motafalsifa_data/access_codes?key=${FIREBASE_API_KEY}`;
-          const fsRes = await fetch(url);
-          if (fsRes.ok) {
-            const fsJson = await fsRes.json();
-            const rawArr = fsJson?.fields?.data?.arrayValue?.values || [];
-            const fsCodes = rawArr.map(unwrapFirestoreValue).filter(Boolean);
-            if (fsCodes.length > 0) {
-              const map = new Map<string, any>();
-              fsCodes.forEach((fc: any) => {
-                if (fc?.code) map.set(String(fc.code).trim().toUpperCase(), fc);
-              });
-              serverCodes.forEach((sc: any) => {
-                if (sc?.code) {
-                  const key = String(sc.code).trim().toUpperCase();
-                  const prev = map.get(key);
-                  map.set(key, sc.isUsed ? sc : (prev?.isUsed ? prev : sc));
-                }
-              });
-              serverCodes = Array.from(map.values());
-              codeIdx = serverCodes.findIndex(
-                (c: any) =>
-                  String(c.code || "").trim().toUpperCase() === cleanCardCode &&
-                  (c.courseId === courseId || !c.courseId || c.courseId === "*")
-              );
-            }
+          const cloudCodes = await fetchCloudDocData("access_codes");
+          if (Array.isArray(cloudCodes) && cloudCodes.length > 0) {
+            const map = new Map<string, any>();
+            cloudCodes.forEach((fc: any) => {
+              if (fc?.code) map.set(String(fc.code).trim().toUpperCase(), fc);
+            });
+            serverCodes.forEach((sc: any) => {
+              if (sc?.code) {
+                const key = String(sc.code).trim().toUpperCase();
+                const prev = map.get(key);
+                map.set(key, sc.isUsed ? sc : (prev?.isUsed ? prev : sc));
+              }
+            });
+            serverCodes = Array.from(map.values());
+            codeIdx = serverCodes.findIndex(
+              (c: any) =>
+                String(c.code || "").trim().toUpperCase() === cleanCardCode &&
+                (c.courseId === courseId || !c.courseId || c.courseId === "*")
+            );
           }
         } catch {}
       }
@@ -11341,7 +10500,7 @@ app.post("/api/courses/subscribe-db", verifyFirebaseToken, rateLimiter(35, 5 * 6
       studentRecord.updatedAt = nowIso;
       diskUsers[uIdx] = studentRecord;
       writeDiskUsers(diskUsers);
-      syncToFirestoreRest("users", diskUsers).catch(() => {});
+      syncToCloudRest("users", diskUsers).catch(() => {});
 
       await unlockCourseForStudent({
         studentId: studentRecord.id,
@@ -11374,22 +10533,10 @@ app.post("/api/courses/subscribe-db", verifyFirebaseToken, rateLimiter(35, 5 * 6
 });
 
 // 3. Check Order Status
-app.get("/api/gateway/order-status/:orderId", verifyFirebaseToken, async (req: AuthenticatedRequest, res) => {
+app.get("/api/gateway/order-status/:orderId", verifyCloudAuthToken, async (req: AuthenticatedRequest, res) => {
   try {
     const { orderId } = req.params;
-    let order = ordersStore.get(orderId);
-
-    if (!order) {
-      const safeDb = getSafeFirestore();
-      if (safeDb) {
-        try {
-          const doc = await safeDb.collection("orders").doc(orderId).get();
-          if (doc.exists) {
-            order = doc.data() as any;
-          }
-        } catch {}
-      }
-    }
+    const order = ordersStore.get(orderId);
 
     if (!order) {
       return res.status(404).json({ error: "لم يتم العثور على الطلب." });
@@ -11413,25 +10560,9 @@ app.get("/api/gateway/order-status/:orderId", verifyFirebaseToken, async (req: A
 });
 
 // 4. List All Orders for Teacher / Admin Dashboard
-app.get("/api/gateway/orders", verifyFirebaseToken, requireOwnerTeacherOrAdmin, async (_req, res) => {
+app.get("/api/gateway/orders", verifyCloudAuthToken, requireOwnerTeacherOrAdmin, async (_req, res) => {
   try {
-    let allOrders = Array.from(ordersStore.values());
-
-    const safeDb = getSafeFirestore();
-    if (safeDb) {
-      try {
-        const snap = await safeDb.collection("orders").orderBy("createdAt", "desc").limit(100).get();
-        const firestoreOrders: any[] = snap.docs.map((d) => d.data());
-        // Merge and deduplicate by id
-        const mergedMap = new Map();
-        allOrders.forEach((o) => mergedMap.set(o.id, o));
-        firestoreOrders.forEach((o) => mergedMap.set(o.id, o));
-        allOrders = Array.from(mergedMap.values());
-      } catch (e) {
-        console.warn("Firestore orders read note:", e);
-      }
-    }
-
+    const allOrders = Array.from(ordersStore.values());
     allOrders.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
     return res.json({
@@ -11449,8 +10580,8 @@ app.get("/api/gateway/orders", verifyFirebaseToken, requireOwnerTeacherOrAdmin, 
   }
 });
 
-// 5. Approve Order (Unlocks course or bundle in both Firestore and users.json)
-app.post("/api/gateway/orders/:orderId/approve", verifyFirebaseToken, requireOwnerTeacherOrAdmin, async (req: AuthenticatedRequest, res) => {
+// 5. Approve Order (Unlocks course or bundle in Supabase cloud and users.json)
+app.post("/api/gateway/orders/:orderId/approve", verifyCloudAuthToken, requireOwnerTeacherOrAdmin, async (req: AuthenticatedRequest, res) => {
   try {
     const { orderId } = req.params;
     const { reviewedBy } = req.body || {};
@@ -11471,7 +10602,7 @@ app.post("/api/gateway/orders/:orderId/approve", verifyFirebaseToken, requireOwn
             : [result.order.courseId];
         diskUsers[uIdx].enrolledCourseIds = Array.from(new Set([...currentCourses, ...coursesToAdd]));
         writeDiskUsers(diskUsers);
-        syncToFirestoreRest("users", diskUsers).catch(() => {});
+        syncToCloudRest("users", diskUsers).catch(() => {});
       }
     }
     return res.json(result);
@@ -11481,7 +10612,7 @@ app.post("/api/gateway/orders/:orderId/approve", verifyFirebaseToken, requireOwn
 });
 
 // 6. Reject Order
-app.post("/api/gateway/orders/:orderId/reject", verifyFirebaseToken, requireOwnerTeacherOrAdmin, async (req, res) => {
+app.post("/api/gateway/orders/:orderId/reject", verifyCloudAuthToken, requireOwnerTeacherOrAdmin, async (req, res) => {
   try {
     const { orderId } = req.params;
     const { reason } = req.body || {};
@@ -11493,7 +10624,7 @@ app.post("/api/gateway/orders/:orderId/reject", verifyFirebaseToken, requireOwne
 });
 
 // 7. Simulate SMS (For testing and debugging)
-app.post("/api/gateway/simulate-sms", verifyFirebaseToken, requireOwnerTeacherOrAdmin, async (req, res) => {
+app.post("/api/gateway/simulate-sms", verifyCloudAuthToken, requireOwnerTeacherOrAdmin, async (req, res) => {
   try {
     const { message, sender = "VF-Cash" } = req.body || {};
     if (!message) {
@@ -11528,7 +10659,7 @@ app.get("/api/gateway/config", (req, res) => {
   });
 });
 
-app.post("/api/gateway/config", verifyFirebaseToken, requireOwnerTeacherOrAdmin, (req, res) => {
+app.post("/api/gateway/config", verifyCloudAuthToken, requireOwnerTeacherOrAdmin, (req, res) => {
   try {
     const { receivingWalletNumber, webhookSecret, receivingWalletName } = req.body || {};
     const updated = updateWalletConfig({
@@ -11566,7 +10697,7 @@ app.get("/api/vcdn/config", (req, res) => {
 });
 
 // 2. Update VCDN config from Admin / Teacher dashboard (server-side only)
-app.post("/api/vcdn/config", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+app.post("/api/vcdn/config", verifyCloudAuthToken, requireRestrictedTeacher, async (req, res) => {
   try {
     const { apiKey, baseUrl, syncNow } = req.body || {};
     const result = updateVcdnConfig(apiKey, baseUrl);
@@ -11581,7 +10712,7 @@ app.post("/api/vcdn/config", verifyFirebaseToken, requireRestrictedTeacher, asyn
 });
 
 // 2b. Test VCDN connection & sync existing local videos to remote VCDN library
-app.post("/api/vcdn/test-sync", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+app.post("/api/vcdn/test-sync", verifyCloudAuthToken, requireRestrictedTeacher, async (req, res) => {
   try {
     const { apiKey, baseUrl } = req.body || {};
     const result = await testVcdnConnectionAndSync(baseUrl, apiKey);
@@ -11592,7 +10723,7 @@ app.post("/api/vcdn/test-sync", verifyFirebaseToken, requireRestrictedTeacher, a
 });
 
 // 3. Presign Upload Session (Calls VCDN POST /api/v1/upload/presign)
-app.post("/api/vcdn/upload/presign", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+app.post("/api/vcdn/upload/presign", verifyCloudAuthToken, requireRestrictedTeacher, async (req, res) => {
   try {
     const { title, fileName, fileSize, partSize, fileFingerprint } = req.body || {};
     if (!title || !fileName || !fileSize) {
@@ -11615,7 +10746,7 @@ app.post("/api/vcdn/upload/presign", verifyFirebaseToken, requireRestrictedTeach
 });
 
 // 4. Upload Part Chunk (Multipart / Chunked Upload with Resume & Raw Binary/JSON support)
-app.post("/api/vcdn/upload/part", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+app.post("/api/vcdn/upload/part", verifyCloudAuthToken, requireRestrictedTeacher, async (req, res) => {
   try {
     const sessionId = (req.query?.sessionId || req.headers["x-session-id"] || req.body?.sessionId) as string;
     const partNumber = Number(req.query?.partNumber || req.headers["x-part-number"] || req.body?.partNumber);
@@ -11667,7 +10798,7 @@ app.post("/api/vcdn/upload/part", verifyFirebaseToken, requireRestrictedTeacher,
 });
 
 // 5. Finalize Upload Session
-app.post("/api/vcdn/upload/finalize", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+app.post("/api/vcdn/upload/finalize", verifyCloudAuthToken, requireRestrictedTeacher, async (req, res) => {
   try {
     const { sessionId } = req.body || {};
     if (!sessionId) {
@@ -11683,7 +10814,7 @@ app.post("/api/vcdn/upload/finalize", verifyFirebaseToken, requireRestrictedTeac
 });
 
 // 6. Polling Video Status (GET /api/v1/videos/{id})
-app.get("/api/vcdn/videos/:videoId/status", verifyFirebaseToken, async (req, res) => {
+app.get("/api/vcdn/videos/:videoId/status", verifyCloudAuthToken, async (req, res) => {
   try {
     const videoId = req.params.videoId;
     if (!videoId) {
@@ -11699,7 +10830,7 @@ app.get("/api/vcdn/videos/:videoId/status", verifyFirebaseToken, async (req, res
 });
 
 // 6b. Explicitly Mark Video as Ready & Verified
-app.post("/api/vcdn/videos/:videoId/mark-ready", verifyFirebaseToken, requireRestrictedTeacher, (req, res) => {
+app.post("/api/vcdn/videos/:videoId/mark-ready", verifyCloudAuthToken, requireRestrictedTeacher, (req, res) => {
   try {
     const videoId = req.params.videoId;
     if (!videoId) {
@@ -11714,7 +10845,7 @@ app.post("/api/vcdn/videos/:videoId/mark-ready", verifyFirebaseToken, requireRes
 });
 
 // 7. Generate Temporary Playback Token & HLS Stream URL (Protected)
-app.post("/api/vcdn/videos/:videoId/playback-token", verifyFirebaseToken, async (req: AuthenticatedRequest, res) => {
+app.post("/api/vcdn/videos/:videoId/playback-token", verifyCloudAuthToken, async (req: AuthenticatedRequest, res) => {
   try {
     const videoId = req.params.videoId;
     const { studentId, studentName, studentPhone, ttlSeconds } = req.body || {};
@@ -11739,7 +10870,7 @@ app.post("/api/vcdn/videos/:videoId/playback-token", verifyFirebaseToken, async 
 });
 
 // 7b. List Uploaded Videos in Server Library
-app.get("/api/vcdn/library", verifyFirebaseToken, requireRestrictedTeacher, (_req, res) => {
+app.get("/api/vcdn/library", verifyCloudAuthToken, requireRestrictedTeacher, (_req, res) => {
   try {
     const tmpUploadsDir = path.join("/tmp", "al_motafalsifa_uploads");
     const legacyUploadsDir = path.join(process.cwd(), "data", "uploads");
@@ -11919,7 +11050,7 @@ let memorySupportTickets: any[] = loadSupportChatsFromDisk();
 async function persistSupportTickets(tickets: any[]) {
   memorySupportTickets = tickets;
   saveSupportChatsToDisk(tickets);
-  await syncToFirestoreRest("support_chats", tickets).catch(() => {});
+  await syncToCloudRest("support_chats", tickets).catch(() => {});
 }
 
 function normalizeSupportPhone(phone: string): string {
@@ -12003,7 +11134,7 @@ app.get("/api/support-chat/ticket/:ticketId", (req, res) => {
 });
 
 // 3. Get all tickets for Admin Dashboard
-app.get("/api/support-chat/tickets", verifyFirebaseToken, requireAdmin, (_req, res) => {
+app.get("/api/support-chat/tickets", verifyCloudAuthToken, requireAdmin, (_req, res) => {
   try {
     const sorted = [...memorySupportTickets].sort((a, b) => (b.updatedAtMs || 0) - (a.updatedAtMs || 0));
     return res.json({ success: true, tickets: sorted });
@@ -12098,7 +11229,7 @@ app.post("/api/support-chat/mark-read", async (req, res) => {
 });
 
 // 6. Delete a support ticket (Admin)
-app.delete("/api/support-chat/ticket/:ticketId", verifyFirebaseToken, requireAdmin, async (req, res) => {
+app.delete("/api/support-chat/ticket/:ticketId", verifyCloudAuthToken, requireAdmin, async (req, res) => {
   try {
     const ticketId = req.params.ticketId;
     memorySupportTickets = memorySupportTickets.filter((t) => t.id !== ticketId);
@@ -12140,14 +11271,14 @@ function saveWalletCodesToDisk(codes: any[]) {
 
 let memoryWalletCodes: any[] = loadWalletCodesFromDisk();
 
-async function persistWalletCodes(codes: any[], idToken?: string) {
+async function persistWalletCodes(codes: any[], _idToken?: string) {
   memoryWalletCodes = codes;
   saveWalletCodesToDisk(codes);
-  await syncToFirestoreRest("wallet_codes", codes, idToken).catch(() => {});
+  await syncToCloudRest("wallet_codes", codes).catch(() => {});
 }
 
 // 1. Get all wallet recharge codes (Owner Teacher / Admin)
-app.get("/api/wallet/codes", verifyFirebaseToken, requireOwnerTeacherOrAdmin, async (_req, res) => {
+app.get("/api/wallet/codes", verifyCloudAuthToken, requireOwnerTeacherOrAdmin, async (_req, res) => {
   try {
     if (memoryWalletCodes.length === 0) {
       memoryWalletCodes = loadWalletCodesFromDisk();
@@ -12159,7 +11290,7 @@ app.get("/api/wallet/codes", verifyFirebaseToken, requireOwnerTeacherOrAdmin, as
 });
 
 // 2. Save / sync wallet recharge codes (Owner Teacher / Admin)
-app.post("/api/wallet/codes/save", verifyFirebaseToken, requireOwnerTeacherOrAdmin, async (req, res) => {
+app.post("/api/wallet/codes/save", verifyCloudAuthToken, requireOwnerTeacherOrAdmin, async (req, res) => {
   try {
     const { codes } = req.body || {};
     if (!Array.isArray(codes)) {
@@ -12175,7 +11306,7 @@ app.post("/api/wallet/codes/save", verifyFirebaseToken, requireOwnerTeacherOrAdm
 });
 
 // 2b. Get & Save course access codes (Owner Teacher / Admin)
-app.get("/api/access-codes", verifyFirebaseToken, requireOwnerTeacherOrAdmin, async (_req, res) => {
+app.get("/api/access-codes", verifyCloudAuthToken, requireOwnerTeacherOrAdmin, async (_req, res) => {
   try {
     const codes = loadServerAccessCodes();
     return res.json({ success: true, codes });
@@ -12184,7 +11315,7 @@ app.get("/api/access-codes", verifyFirebaseToken, requireOwnerTeacherOrAdmin, as
   }
 });
 
-app.post("/api/access-codes/save", verifyFirebaseToken, requireOwnerTeacherOrAdmin, async (req, res) => {
+app.post("/api/access-codes/save", verifyCloudAuthToken, requireOwnerTeacherOrAdmin, async (req, res) => {
   try {
     const { codes } = req.body || {};
     if (!Array.isArray(codes)) {
@@ -12198,7 +11329,7 @@ app.post("/api/access-codes/save", verifyFirebaseToken, requireOwnerTeacherOrAdm
 });
 
 // 3. Redeem a Wallet Recharge Code (Student)
-app.post("/api/wallet/redeem", verifyFirebaseToken, rateLimiter(15, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
+app.post("/api/wallet/redeem", verifyCloudAuthToken, rateLimiter(15, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
   try {
     const { code, studentId, studentName, studentPhone } = req.body || {};
     const cleanCode = String(code || "").trim().toUpperCase();
@@ -12221,33 +11352,26 @@ app.post("/api/wallet/redeem", verifyFirebaseToken, rateLimiter(15, 5 * 60 * 100
       (c) => String(c.code || "").trim().toUpperCase() === cleanCode
     );
 
-    // If not found in memory/disk, check Firestore al_motafalsifa_data/wallet_codes
+    // If not found in memory/disk, check Supabase wallet_codes
     if (codeIdx === -1) {
       try {
-        const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/al_motafalsifa_data/wallet_codes?key=${FIREBASE_API_KEY}`;
-        const fsRes = await fetch(url);
-        if (fsRes.ok) {
-          const fsJson = await fsRes.json();
-          const rawArr = fsJson?.fields?.data?.arrayValue?.values || [];
-          const fsCodes = rawArr.map(unwrapFirestoreValue).filter(Boolean);
-          if (fsCodes.length > 0) {
-            // Merge with memoryWalletCodes
-            const map = new Map<string, any>();
-            fsCodes.forEach((fc: any) => {
-              if (fc?.code) map.set(String(fc.code).toUpperCase(), fc);
-            });
-            memoryWalletCodes.forEach((mc: any) => {
-              if (mc?.code) {
-                const existing = map.get(String(mc.code).toUpperCase());
-                map.set(String(mc.code).toUpperCase(), existing?.isUsed ? existing : mc);
-              }
-            });
-            memoryWalletCodes = Array.from(map.values());
-            saveWalletCodesToDisk(memoryWalletCodes);
-            codeIdx = memoryWalletCodes.findIndex(
-              (c) => String(c.code || "").trim().toUpperCase() === cleanCode
-            );
-          }
+        const cloudCodes = await fetchCloudDocData("wallet_codes");
+        if (Array.isArray(cloudCodes) && cloudCodes.length > 0) {
+          const map = new Map<string, any>();
+          cloudCodes.forEach((fc: any) => {
+            if (fc?.code) map.set(String(fc.code).toUpperCase(), fc);
+          });
+          memoryWalletCodes.forEach((mc: any) => {
+            if (mc?.code) {
+              const existing = map.get(String(mc.code).toUpperCase());
+              map.set(String(mc.code).toUpperCase(), existing?.isUsed ? existing : mc);
+            }
+          });
+          memoryWalletCodes = Array.from(map.values());
+          saveWalletCodesToDisk(memoryWalletCodes);
+          codeIdx = memoryWalletCodes.findIndex(
+            (c) => String(c.code || "").trim().toUpperCase() === cleanCode
+          );
         }
       } catch {}
     }
@@ -12286,13 +11410,14 @@ app.post("/api/wallet/redeem", verifyFirebaseToken, rateLimiter(15, 5 * 60 * 100
     memoryWalletCodes[codeIdx] = updatedCode;
     await persistWalletCodes(memoryWalletCodes);
 
-    // Update student in disk users.json
+    // Update student in disk users.json + Supabase cloud
     const diskUsers = readDiskUsers();
     const uIdx = diskUsers.findIndex(
       (u: any) => u && (u.id === effectiveStudentId || (studentPhone && u.phone === studentPhone))
     );
 
-    let newBalance = amount;
+    const currentBal = uIdx >= 0 ? Number(diskUsers[uIdx].walletBalance) || 0 : 0;
+    const newBalance = currentBal + amount;
     const tx = {
       id: `wtx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       type: "recharge_code" as const,
@@ -12303,43 +11428,14 @@ app.post("/api/wallet/redeem", verifyFirebaseToken, rateLimiter(15, 5 * 60 * 100
       createdAt: nowFormatted,
     };
 
-    const safeDb = getSafeFirestore();
-    if (safeDb && effectiveStudentId) {
-      try {
-        const userRef = safeDb.collection("users").doc(effectiveStudentId);
-        await safeDb.runTransaction(async (transaction) => {
-          const userDoc = await transaction.get(userRef);
-          let currentBal = 0;
-          let existingTxs: any[] = [];
-          if (userDoc.exists) {
-            currentBal = Number(userDoc.data()?.walletBalance) || 0;
-            existingTxs = Array.isArray(userDoc.data()?.walletTransactions) ? userDoc.data()?.walletTransactions : [];
-          }
-          newBalance = currentBal + amount;
-          tx.balanceAfter = newBalance;
-          const nextTxs = [tx, ...existingTxs].slice(0, 50);
-          transaction.set(userRef, {
-            walletBalance: newBalance,
-            walletTransactions: nextTxs,
-            updatedAt: new Date().toISOString(),
-          }, { merge: true });
-        });
-      } catch (e) {
-        console.warn("Firestore transaction wallet recharge error:", e);
-      }
-    }
-
-    const diskUsersReload = readDiskUsers();
-    const uIdxReload = diskUsersReload.findIndex(
-      (u: any) => u && (u.id === effectiveStudentId || (studentPhone && u.phone === studentPhone))
-    );
-    if (uIdxReload >= 0) {
-      diskUsersReload[uIdxReload].walletBalance = newBalance;
-      diskUsersReload[uIdxReload].walletTransactions = [
+    if (uIdx >= 0) {
+      diskUsers[uIdx].walletBalance = newBalance;
+      diskUsers[uIdx].walletTransactions = [
         tx,
-        ...(Array.isArray(diskUsersReload[uIdxReload].walletTransactions) ? diskUsersReload[uIdxReload].walletTransactions : []),
+        ...(Array.isArray(diskUsers[uIdx].walletTransactions) ? diskUsers[uIdx].walletTransactions : []),
       ].slice(0, 50);
-      writeDiskUsers(diskUsersReload);
+      writeDiskUsers(diskUsers);
+      syncToCloudRest("users", diskUsers).catch(() => {});
     }
 
     return res.json({
@@ -12356,7 +11452,7 @@ app.post("/api/wallet/redeem", verifyFirebaseToken, rateLimiter(15, 5 * 60 * 100
 });
 
 // 4. Admin Direct Wallet Balance Adjust / Top-up
-app.post("/api/wallet/admin-adjust", verifyFirebaseToken, requireAdmin, async (req, res) => {
+app.post("/api/wallet/admin-adjust", verifyCloudAuthToken, requireAdmin, async (req, res) => {
   try {
     const { studentId, studentPhone, mode = "add", amount, note } = req.body || {};
     const numAmount = Number(amount);
@@ -12397,9 +11493,7 @@ app.post("/api/wallet/admin-adjust", verifyFirebaseToken, requireAdmin, async (r
         ...(Array.isArray(diskUsers[uIdx].walletTransactions) ? diskUsers[uIdx].walletTransactions : []),
       ].slice(0, 50);
       writeDiskUsers(diskUsers);
-      const authHeader = req.headers.authorization;
-      const idToken = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : undefined;
-      syncToFirestoreRest("users", diskUsers, idToken).catch(() => {});
+      syncToCloudRest("users", diskUsers).catch(() => {});
     }
 
     return res.json({
@@ -12487,7 +11581,7 @@ app.get("/api/bundles", (_req, res) => {
   }
 });
 
-app.post("/api/bundles", verifyFirebaseToken, requireAdmin, (req, res) => {
+app.post("/api/bundles", verifyCloudAuthToken, requireAdmin, (req, res) => {
   try {
     const {
       title,
@@ -12544,7 +11638,7 @@ app.post("/api/bundles", verifyFirebaseToken, requireAdmin, (req, res) => {
   }
 });
 
-app.delete("/api/bundles/:id", verifyFirebaseToken, requireAdmin, (req, res) => {
+app.delete("/api/bundles/:id", verifyCloudAuthToken, requireAdmin, (req, res) => {
   try {
     const { id } = req.params;
     const bundles = loadBundlesFromDisk().filter((b: any) => String(b.id) !== String(id));
@@ -12555,7 +11649,7 @@ app.delete("/api/bundles/:id", verifyFirebaseToken, requireAdmin, (req, res) => 
   }
 });
 
-app.post("/api/bundles/:id/subscribe-wallet", verifyFirebaseToken, rateLimiter(15, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
+app.post("/api/bundles/:id/subscribe-wallet", verifyCloudAuthToken, rateLimiter(15, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
   try {
     const { id } = req.params;
     const effectiveStudentId = req.body?.studentId || req.user?.uid;
@@ -12608,42 +11702,6 @@ app.post("/api/bundles/:id/subscribe-wallet", verifyFirebaseToken, rateLimiter(1
 
     const bundleCourses: string[] = Array.isArray(bundle.courseIds) ? bundle.courseIds.map(String) : [];
 
-    const safeDb = getSafeFirestore();
-    if (safeDb && effectiveStudentId) {
-      try {
-        const userRef = safeDb.collection("users").doc(effectiveStudentId);
-        await safeDb.runTransaction(async (transaction) => {
-          const userDoc = await transaction.get(userRef);
-          let currentBal = currentBalance;
-          let existingCourses: string[] = [];
-          let existingTxs: any[] = [];
-          if (userDoc.exists) {
-            currentBal = Number(userDoc.data()?.walletBalance) || currentBalance;
-            existingCourses = Array.isArray(userDoc.data()?.enrolledCourseIds) ? userDoc.data()?.enrolledCourseIds : [];
-            existingTxs = Array.isArray(userDoc.data()?.walletTransactions) ? userDoc.data()?.walletTransactions : [];
-          }
-          if (currentBal < price) {
-            throw new Error(`رصيد محفظتك الحالي (${currentBal} ج.م) غير كافٍ للاشتراك في الباقة (${price} ج.م).`);
-          }
-          newBalance = currentBal - price;
-          tx.balanceAfter = newBalance;
-          const mergedCourses = Array.from(new Set([...existingCourses, ...bundleCourses]));
-          const nextTxs = [tx, ...existingTxs].slice(0, 50);
-          transaction.set(userRef, {
-            walletBalance: newBalance,
-            enrolledCourseIds: mergedCourses,
-            walletTransactions: nextTxs,
-            updatedAt: new Date().toISOString(),
-          }, { merge: true });
-        });
-      } catch (txErr: any) {
-        if (txErr.message && txErr.message.includes("غير كافٍ")) {
-          return res.status(400).json({ error: txErr.message });
-        }
-        console.warn("Firestore transaction course purchase error:", txErr);
-      }
-    }
-
     const diskUsersReload = readDiskUsers();
     const uIdxReload = diskUsersReload.findIndex((u: any) => String(u.id) === String(effectiveStudentId));
     if (uIdxReload >= 0) {
@@ -12653,6 +11711,7 @@ app.post("/api/bundles/:id/subscribe-wallet", verifyFirebaseToken, rateLimiter(1
       dbUser.walletBalance = newBalance;
       dbUser.walletTransactions = [tx, ...(Array.isArray(dbUser.walletTransactions) ? dbUser.walletTransactions : [])].slice(0, 50);
       writeDiskUsers(diskUsersReload);
+      syncToCloudRest("users", diskUsersReload).catch(() => {});
     }
 
     return res.json({
@@ -12734,7 +11793,7 @@ app.get("/api/lesson-qa", (req, res) => {
   }
 });
 
-app.post("/api/lesson-qa/ask", verifyFirebaseToken, (req: AuthenticatedRequest, res) => {
+app.post("/api/lesson-qa/ask", verifyCloudAuthToken, (req: AuthenticatedRequest, res) => {
   try {
     const {
       courseId,
@@ -12787,7 +11846,7 @@ app.post("/api/lesson-qa/ask", verifyFirebaseToken, (req: AuthenticatedRequest, 
   }
 });
 
-app.post("/api/lesson-qa/:id/reply", verifyFirebaseToken, (req: AuthenticatedRequest, res) => {
+app.post("/api/lesson-qa/:id/reply", verifyCloudAuthToken, (req: AuthenticatedRequest, res) => {
   try {
     const { id } = req.params;
     const { authorName, text, imageUrl } = req.body || {};
@@ -12839,7 +11898,7 @@ app.post("/api/lesson-qa/:id/reply", verifyFirebaseToken, (req: AuthenticatedReq
   }
 });
 
-app.delete("/api/lesson-qa/:id", verifyFirebaseToken, (req: AuthenticatedRequest, res) => {
+app.delete("/api/lesson-qa/:id", verifyCloudAuthToken, (req: AuthenticatedRequest, res) => {
   try {
     const { id } = req.params;
     const current = loadLessonQAFromDisk();
@@ -12875,7 +11934,7 @@ function getOrGenerateReferralCode(user: any): string {
   return `MTAF-${cleanId || "ST"}${phoneTail || "25"}`;
 }
 
-app.post("/api/referral/redeem", verifyFirebaseToken, rateLimiter(10, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
+app.post("/api/referral/redeem", verifyCloudAuthToken, rateLimiter(10, 5 * 60 * 1000), async (req: AuthenticatedRequest, res) => {
   try {
     const { studentId, referralCode } = req.body || {};
     const effectiveStudentId = studentId || req.user?.uid;
@@ -12966,7 +12025,7 @@ app.post("/api/referral/redeem", verifyFirebaseToken, rateLimiter(10, 5 * 60 * 1
     ].slice(0, 50);
 
     writeDiskUsers(diskUsers);
-    syncToFirestoreRest("users", diskUsers).catch(() => {});
+    syncToCloudRest("users", diskUsers).catch(() => {});
 
     return res.json({
       success: true,
@@ -13122,7 +12181,7 @@ app.post("/api/onedrive/cloudshell-sync", rateLimiter(10, 5 * 60 * 1000), async 
   }
 });
 
-app.get("/api/onedrive/cloudshell-sync", verifyFirebaseToken, requireRestrictedTeacher, async (_req, res) => {
+app.get("/api/onedrive/cloudshell-sync", verifyCloudAuthToken, requireRestrictedTeacher, async (_req, res) => {
   if (!latestOneDriveSync || !latestOneDriveSync.token) {
     return res.json({ success: false, hasToken: false });
   }
@@ -13149,7 +12208,7 @@ const ghHlsTempSessions = new Map<
   }
 >();
 
-app.get("/api/github-hls/status", verifyFirebaseToken, requireRestrictedTeacher, (_req, res) => {
+app.get("/api/github-hls/status", verifyCloudAuthToken, requireRestrictedTeacher, (_req, res) => {
   const cfg = getGitHubHlsConfig();
   const videos = Object.values(getAllGitHubHlsVideos());
   const shards = getFormattedShardsSummary();
@@ -13180,7 +12239,7 @@ app.get("/api/github-hls/status", verifyFirebaseToken, requireRestrictedTeacher,
   });
 });
 
-app.post("/api/github-hls/connect", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+app.post("/api/github-hls/connect", verifyCloudAuthToken, requireRestrictedTeacher, async (req, res) => {
   try {
     const rawToken = String(req.body?.token || "").trim();
     const result = await connectGitHubHlsAccount(rawToken);
@@ -13189,7 +12248,7 @@ app.post("/api/github-hls/connect", verifyFirebaseToken, requireRestrictedTeache
     }
     const cfg = getGitHubHlsConfig();
     if (cfg) {
-      syncToFirestoreRest("github_hls_config", cfg).catch(() => {});
+      syncToCloudRest("github_hls_config", cfg).catch(() => {});
     }
     return res.json({
       ...result,
@@ -13204,13 +12263,13 @@ app.post("/api/github-hls/connect", verifyFirebaseToken, requireRestrictedTeache
 });
 
 // Auto-Sharding Script Endpoint: Initialize 1 or multiple secondary GitHub accounts & repositories automatically
-app.post("/api/github-hls/shards/auto-init", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+app.post("/api/github-hls/shards/auto-init", verifyCloudAuthToken, requireRestrictedTeacher, async (req, res) => {
   try {
     const rawTokens = req.body?.tokens || req.body?.token || "";
     const result = await autoInitializeVaultShards(rawTokens);
     const cfg = getGitHubHlsConfig();
     if (cfg) {
-      syncToFirestoreRest("github_hls_config", cfg).catch(() => {});
+      syncToCloudRest("github_hls_config", cfg).catch(() => {});
     }
     if (!result.success) {
       return res.status(400).json(result);
@@ -13224,13 +12283,13 @@ app.post("/api/github-hls/shards/auto-init", verifyFirebaseToken, requireRestric
   }
 });
 
-app.post("/api/github-hls/shards/remove", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+app.post("/api/github-hls/shards/remove", verifyCloudAuthToken, requireRestrictedTeacher, async (req, res) => {
   try {
     const username = String(req.body?.username || "").trim();
     const result = removeVaultShard(username);
     const cfg = getGitHubHlsConfig();
     if (cfg) {
-      syncToFirestoreRest("github_hls_config", cfg).catch(() => {});
+      syncToCloudRest("github_hls_config", cfg).catch(() => {});
     }
     if (!result.success) {
       return res.status(400).json(result);
@@ -13275,7 +12334,7 @@ function getOrRestoreGhHlsSession(sessionId: string) {
 // ============================================================================
 // MUX VIDEO (dashboard.mux.com) PERMANENT SECURE API
 // ============================================================================
-app.post("/api/mux/upload/init", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+app.post("/api/mux/upload/init", verifyCloudAuthToken, requireRestrictedTeacher, async (req, res) => {
   try {
     const title = String(req.body?.title || "فيديو تعليمي").trim();
     const result = await createMuxDirectUpload(title);
@@ -13294,7 +12353,7 @@ app.post("/api/mux/upload/init", verifyFirebaseToken, requireRestrictedTeacher, 
   }
 });
 
-app.get("/api/mux/upload/:uploadId/status", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+app.get("/api/mux/upload/:uploadId/status", verifyCloudAuthToken, requireRestrictedTeacher, async (req, res) => {
   try {
     const uploadId = req.params.uploadId;
     const status = await getMuxUploadStatus(uploadId);
@@ -13304,7 +12363,7 @@ app.get("/api/mux/upload/:uploadId/status", verifyFirebaseToken, requireRestrict
   }
 });
 
-app.get("/api/mux/asset/:assetId", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+app.get("/api/mux/asset/:assetId", verifyCloudAuthToken, requireRestrictedTeacher, async (req, res) => {
   try {
     const assetId = req.params.assetId;
     const asset = await getMuxAsset(assetId);
@@ -13315,7 +12374,7 @@ app.get("/api/mux/asset/:assetId", verifyFirebaseToken, requireRestrictedTeacher
 });
 
 // 1. Initialize temporary chunked upload before AES-128 slicing
-app.post("/api/github-hls/upload/init", verifyFirebaseToken, requireRestrictedTeacher, (req, res) => {
+app.post("/api/github-hls/upload/init", verifyCloudAuthToken, requireRestrictedTeacher, (req, res) => {
   const cfg = getGitHubHlsConfig();
   if (!cfg || !cfg.token) {
     return res.status(400).json({
@@ -13385,7 +12444,7 @@ app.post("/api/github-hls/upload/init", verifyFirebaseToken, requireRestrictedTe
 // 2. Write binary video chunk to temporary transit file (supports pipelined byte-offset writes)
 app.post(
   "/api/github-hls/upload/chunk",
-  verifyFirebaseToken,
+  verifyCloudAuthToken,
   requireRestrictedTeacher,
   express.raw({ type: "application/octet-stream", limit: "20mb" }),
   (req, res) => {
@@ -13418,7 +12477,7 @@ app.post(
 );
 
 // 3. Finalize: Run AES-128 slicing, cache locally for instant playback, and upload to GitHub Releases in background
-app.post("/api/github-hls/upload/complete", verifyFirebaseToken, requireRestrictedTeacher, async (req, res) => {
+app.post("/api/github-hls/upload/complete", verifyCloudAuthToken, requireRestrictedTeacher, async (req, res) => {
   const sessionId = String(req.body?.sessionId || "").trim();
   const asyncPoll = Boolean(req.body?.asyncPoll);
   const customTitle = String(req.body?.title || "").trim();
@@ -13458,12 +12517,12 @@ app.post("/api/github-hls/upload/complete", verifyFirebaseToken, requireRestrict
         },
         onBackgroundSyncComplete: () => {
           const updatedVideos = getAllGitHubHlsVideos();
-          syncToFirestoreRest("github_hls_videos", updatedVideos).catch(() => {});
+          syncToCloudRest("github_hls_videos", updatedVideos).catch(() => {});
         },
       });
 
       const allVideos = getAllGitHubHlsVideos();
-      syncToFirestoreRest("github_hls_videos", allVideos).catch(() => {});
+      syncToCloudRest("github_hls_videos", allVideos).catch(() => {});
 
       const payload = {
         success: true,
@@ -13522,7 +12581,7 @@ app.post("/api/github-hls/upload/complete", verifyFirebaseToken, requireRestrict
 });
 
 // 3b. Poll processing job progress (prevents Cloud Run 60s HTTP timeout on long videos!)
-app.get("/api/github-hls/upload/job/:jobId", verifyFirebaseToken, requireRestrictedTeacher, (req, res) => {
+app.get("/api/github-hls/upload/job/:jobId", verifyCloudAuthToken, requireRestrictedTeacher, (req, res) => {
   const jobId = String(req.params.jobId || "").trim();
   const job = ghHlsProcessingJobs.get(jobId);
   if (!job) {
@@ -13684,7 +12743,7 @@ app.get("/api/github-hls/:videoId/enc.key", async (req, res) => {
   return res.send(keyBuf);
 });
 
-app.post("/api/github-hls/visibility", verifyFirebaseToken, requireAdmin, async (_req, res) => {
+app.post("/api/github-hls/visibility", verifyCloudAuthToken, requireAdmin, async (_req, res) => {
   try {
     // Always enforce Private mode so original repository assets stay invisible on GitHub
     const result = await setVaultRepoVisibility(true);
@@ -13904,7 +12963,7 @@ app.get("/api/template-export/mohamed-saber-platform.zip", (_req, res) => {
   return res.sendFile(zipPath);
 });
 
-// 9. One-command Firebase Hosting deployer script for motafalsifa.vercel.app
+// 9. One-command Cloud Hosting deployer script for motafalsifa.vercel.app
 app.get("/api/hosting-bundle.tar.gz", (_req, res) => {
   const tarMotaf = path.join(process.cwd(), "public", "al-motafalsifa-hosting-bundle.tar.gz");
   const tarLegacy = path.join(process.cwd(), "public", "qalbalelm-hosting-bundle.tar.gz");
@@ -13921,12 +12980,12 @@ app.get("/api/deploy-web-app.sh", (req, res) => {
   const hostOrigin = `https://${req.get("host")}`;
   const script = `#!/bin/bash
 set -e
-echo "🚀 جاري تحميل ملفات منصة المتفلسفة  وتفعيل الدومين الرسمي https://motafalsifa.vercel.app ..."
+echo "🚀 جاري تحميل ملفات منصة المتفلسفة وتفعيل الدومين الرسمي https://motafalsifa.vercel.app ..."
 rm -rf /tmp/motafalsifa_web_deploy && mkdir -p /tmp/motafalsifa_web_deploy
 cd /tmp/motafalsifa_web_deploy
 curl -sL "${hostOrigin}/api/hosting-bundle.tar.gz" -o bundle.tar.gz
 tar -xzf bundle.tar.gz
-npx --yes firebase-tools deploy --only hosting --project gen-lang-client-0904615606
+npx --yes vercel --prod
 echo "✅ تم تفعيل الدومين الرسمي بنجاح: https://motafalsifa.vercel.app"
 `;
   res.setHeader("Content-Type", "text/plain; charset=utf-8");
@@ -13934,7 +12993,7 @@ echo "✅ تم تفعيل الدومين الرسمي بنجاح: https://motafa
 });
 
 // 10. Automated Database Backup Export for Admins
-app.get("/api/admin/database-backup", verifyFirebaseToken, requireAdmin, (_req, res) => {
+app.get("/api/admin/database-backup", verifyCloudAuthToken, requireAdmin, (_req, res) => {
   try {
     const backupData = {
       timestamp: new Date().toISOString(),

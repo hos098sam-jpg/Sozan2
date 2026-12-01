@@ -21,9 +21,8 @@ import {
   Moon
 } from 'lucide-react';
 import { User, AppView } from '../types';
-import { signupWithEmail, getIdToken } from '../auth';
 import { getSavedUsers, saveUsers, saveCurrentUser } from '../data/initialData';
-import { saveServerAuthToken, saveSessionToken } from '../utils/authToken';
+import { getClientAuthToken, saveServerAuthToken, saveSessionToken } from '../utils/authToken';
 import { getDeviceInfoPayload } from '../utils/deviceFingerprint';
 import { isSupabaseConfigured } from '../lib/supabase';
 import { supabaseSignupStudent } from '../lib/supabaseSync';
@@ -135,7 +134,6 @@ export const SignupPage: React.FC<SignupPageProps> = ({
       const effectiveDivision = division;
 
       let newUser: User | null = null;
-      let fbSucceeded = false;
 
       if (isSupabaseConfigured()) {
         const sbSignup = await supabaseSignupStudent(targetEmail, password, {
@@ -166,38 +164,6 @@ export const SignupPage: React.FC<SignupPageProps> = ({
         if (sbSignup.user) {
           newUser = sbSignup.user;
         }
-      } else {
-        try {
-          const res = await signupWithEmail(targetEmail, password, {
-            name: fullName,
-            firstName: firstName.trim(),
-            secondName: secondName.trim(),
-            thirdName: thirdName.trim(),
-            lastName: lastName.trim(),
-            role: 'student',
-            phone: cleanPhone,
-            parentPhone: fatherPhone.trim() || motherPhone.trim(),
-            fatherPhone: fatherPhone.trim(),
-            motherPhone: motherPhone.trim(),
-            schoolYear,
-            division: effectiveDivision,
-            schoolName: schoolName.trim(),
-            governorate,
-            educationSystem,
-            gender,
-            religion,
-            status: 'active',
-          });
-          newUser = res.profile;
-          fbSucceeded = true;
-        } catch (authErr: any) {
-          if (authErr?.code === 'auth/email-already-in-use') {
-            setError('رقم الهاتف أو البريد الإلكتروني هذا مسجل بالفعل. يرجى تسجيل الدخول.');
-            setLoading(false);
-            return;
-          }
-          console.warn('Firebase signup notice, continuing via server signup:', authErr);
-        }
       }
 
       // Persist & obtain signed HMAC token + UUID current_session_token from server (when Express backend is available)
@@ -206,12 +172,12 @@ export const SignupPage: React.FC<SignupPageProps> = ({
         deviceName: '',
         fingerprintHash: '',
       }));
-      const fbToken = fbSucceeded ? await getIdToken().catch(() => null) : null;
+      const cloudToken = await getClientAuthToken().catch(() => null);
       const signupRes = await fetch('/api/auth/signup', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(fbToken ? { Authorization: `Bearer ${fbToken}` } : {}),
+          ...(cloudToken ? { Authorization: `Bearer ${cloudToken}` } : {}),
         },
         body: JSON.stringify({
           ...(newUser?.id ? { id: newUser.id, uid: newUser.id } : {}),
@@ -236,7 +202,6 @@ export const SignupPage: React.FC<SignupPageProps> = ({
           deviceId: deviceInfo.deviceId,
           deviceName: deviceInfo.deviceName,
           deviceFingerprint: deviceInfo.fingerprintHash,
-          syncFromFirebaseAuth: fbSucceeded,
         }),
       }).catch(() => null);
 

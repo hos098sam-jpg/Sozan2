@@ -58,7 +58,6 @@ import {
   Palette,
   ArrowRight
 } from 'lucide-react';
-import { doc, setDoc } from 'firebase/firestore';
 import { LuckyWheelModal } from './LuckyWheelModal';
 import { ParentWhatsappReportModal, buildDirectParentWhatsappUrl } from './ParentWhatsappReportModal';
 const motafalsifaLogo = '/logo.png';
@@ -100,8 +99,8 @@ import {
   saveCompetitions,
   getSavedSubmissions,
   saveSubmissions,
-  forcePushAllToFirebase,
-  loadAllFromFirebase,
+  forcePushAllToCloud,
+  loadAllFromCloud,
   clearLocalCache,
   getCloudSyncStatus,
   CloudSyncState,
@@ -116,7 +115,18 @@ import {
   clearAllNotifications,
   requestDeviceNotificationPermission
 } from '../utils/notifications';
-import { db, deleteUserFromFirestore } from '../auth';
+import {
+  getSupabaseUrl,
+  getSupabaseAnonKey,
+  setSupabaseRuntimeConfig,
+  clearSupabaseRuntimeConfig,
+  isSupabaseConfigured,
+} from '../lib/supabase';
+import {
+  checkSupabaseHealth,
+  supabaseConnectAdminSession,
+  type SupabaseHealthStatus,
+} from '../lib/supabaseSync';
 
 interface AdminDashboardProps {
   currentUser: User | null;
@@ -204,6 +214,94 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return () => window.removeEventListener('al_motafalsifa_cloud_status', handleStatus);
   }, []);
 
+  // --- Supabase Cloud Settings State ---
+  const [supabaseUrlInput, setSupabaseUrlInput] = useState<string>(() => getSupabaseUrl());
+  const [supabaseKeyInput, setSupabaseKeyInput] = useState<string>(() => getSupabaseAnonKey());
+  const [supabaseHealth, setSupabaseHealth] = useState<SupabaseHealthStatus | null>(null);
+  const [isCheckingSupabase, setIsCheckingSupabase] = useState<boolean>(false);
+  const [sbAuthEmail, setSbAuthEmail] = useState<string>(() => currentUser?.email || 'ho1029ssam@gmail.com');
+  const [sbAuthPassword, setSbAuthPassword] = useState<string>('');
+  const [isConnectingSbAuth, setIsConnectingSbAuth] = useState<boolean>(false);
+  const [pendingDangerConfirm, setPendingDangerConfirm] = useState<
+    'clear_sb' | 'clear_cache' | 'clear_courses' | 'clear_students' | 'clear_all' | null
+  >(null);
+
+  useEffect(() => {
+    checkSupabaseHealth().then(setSupabaseHealth).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const u = getSupabaseUrl();
+    const k = getSupabaseAnonKey();
+    if (u && !supabaseUrlInput) setSupabaseUrlInput(u);
+    if (k && !supabaseKeyInput) setSupabaseKeyInput(k);
+  }, [supabaseUrlInput, supabaseKeyInput]);
+
+  const handleSaveAndTestSupabase = async () => {
+    const cleanUrl = supabaseUrlInput.trim().replace(/\/+$/, '');
+    const cleanKey = supabaseKeyInput.trim();
+    if (!cleanUrl || !cleanKey) {
+      showFeedback('يرجى إدخال رابط مشروع Supabase والمفتاح العام أولاً.', 'error');
+      return;
+    }
+    setIsCheckingSupabase(true);
+    setSupabaseRuntimeConfig(cleanUrl, cleanKey);
+    try {
+      try {
+        const headers = await getClientAuthHeaders();
+        await fetch('/api/supabase/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({ url: cleanUrl, anonKey: cleanKey }),
+        });
+      } catch {}
+
+      const health = await checkSupabaseHealth();
+      setSupabaseHealth(health);
+      if (health.connected) {
+        showFeedback(
+          health.signedInEmail
+            ? 'تم الاتصال وتوثيق جلسة الكتابة مع Supabase بنجاح! 🟢'
+            : 'تم الاتصال بسحابة Supabase! يمكنك الآن ربط جلسة الإدارة أدناه لتفعيل الحفظ.',
+          'success'
+        );
+        const data = await loadAllFromCloud();
+        if (data.courses) onUpdateCourses(data.courses);
+        if (data.users) onUpdateStudents(data.users);
+        if (data.settings) onUpdateSettings(data.settings);
+      } else {
+        showFeedback(health.error || 'تعذر الاتصال بـ Supabase، يرجى التأكد من تنفيذ schema.sql', 'error');
+      }
+    } catch (err: any) {
+      showFeedback('خطأ في الاتصال: ' + (err?.message || 'تعذر الوصول لخادم Supabase'), 'error');
+    } finally {
+      setIsCheckingSupabase(false);
+    }
+  };
+
+  const handleConnectSupabaseAuthSession = async (mode: 'signin' | 'signup') => {
+    if (!sbAuthEmail.trim() || !sbAuthPassword.trim()) {
+      showFeedback('يرجى إدخال البريد الإداري وكلمة المرور لربط جلسة Supabase Auth.', 'error');
+      return;
+    }
+    setIsConnectingSbAuth(true);
+    try {
+      const res = await supabaseConnectAdminSession(sbAuthEmail, sbAuthPassword, mode);
+      const health = await checkSupabaseHealth();
+      setSupabaseHealth(health);
+      if (res.success) {
+        setSbAuthPassword('');
+        showFeedback(`تم تفعيل جلسة الكتابة السحابية بنجاح (${res.signedInEmail})! 🟢`, 'success');
+      } else {
+        showFeedback(res.error || 'تعذر توثيق جلسة الإدارة في Supabase Auth.', 'error');
+      }
+    } catch (err: any) {
+      showFeedback(err?.message || 'حدث خطأ أثناء الاتصال بـ Supabase Auth.', 'error');
+    } finally {
+      setIsConnectingSbAuth(false);
+    }
+  };
+
   // --- Notifications Broadcast State ---
   const [notifTitle, setNotifTitle] = useState('');
   const [notifMessage, setNotifMessage] = useState('');
@@ -240,7 +338,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         notifTarget
       );
       setSavedNotifsList(getSavedNotifications());
-      showFeedback('تم بث الإشعار بنجاح وحفظه في سحابة Firebase لكافة الطلاب! 🚀☁️', 'success');
+      showFeedback('تم بث الإشعار بنجاح وحفظه في سحابة Supabase لكافة الطلاب! 🚀☁️', 'success');
       setNotifTitle('');
       setNotifMessage('');
     } catch (err) {
@@ -279,7 +377,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (granted) {
       await broadcastNotification(
         '🔔 اختبار إشعار الجهاز والسحابة',
-        'يعمل نظام إشعارات الأجهزة وسحابة Firebase بنجاح على منصة المتفلسفة  التعليمية!',
+        'يعمل نظام إشعارات الأجهزة وسحابة Supabase بنجاح على منصة المتفلسفة التعليمية!',
         'normal',
         'all'
       );
@@ -714,6 +812,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   // --- Student Actions ---
   const handleAcceptStudent = async (studentId: string, studentName: string) => {
+    const target = students.find((s) => s.id === studentId);
+    const updatedStudent = target ? { ...target, status: 'active' as const } : null;
     const updated = students.map((s) => {
       if (s.id === studentId) {
         return { ...s, status: 'active' as const };
@@ -722,14 +822,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
     onUpdateStudents(updated);
     saveUsers(updated);
-    await setDoc(doc(db, 'users', studentId), { status: 'active', updatedAt: new Date().toISOString() }, { merge: true }).catch(() => {});
-    showFeedback(`تم قبول واعتماد حساب الطالب (${studentName}) بنجاح! تم تفعيل الحساب في Firebase وسيتوجه الطالب فوراً إلى لوحة التحكم.`);
+    if (updatedStudent) {
+      saveSingleUserToServer(updatedStudent).catch(() => {});
+    }
+    showFeedback(`تم قبول واعتماد حساب الطالب (${studentName}) بنجاح! تم تفعيل الحساب وسيتوجه الطالب فوراً إلى لوحة التحكم.`);
     if (selectedStudentForModal && selectedStudentForModal.id === studentId) {
       setSelectedStudentForModal({ ...selectedStudentForModal, status: 'active' });
     }
   };
 
   const handleRejectStudent = async (studentId: string, studentName: string) => {
+    const target = students.find((s) => s.id === studentId);
+    const updatedStudent = target ? { ...target, status: 'rejected' as const } : null;
     const updated = students.map((s) => {
       if (s.id === studentId) {
         return { ...s, status: 'rejected' as const };
@@ -738,7 +842,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
     onUpdateStudents(updated);
     saveUsers(updated);
-    await setDoc(doc(db, 'users', studentId), { status: 'rejected', updatedAt: new Date().toISOString() }, { merge: true }).catch(() => {});
+    if (updatedStudent) {
+      saveSingleUserToServer(updatedStudent).catch(() => {});
+    }
     showFeedback(`تم رفض طلب حساب الطالب (${studentName}). سيظهر له تنبيه بإنشاء حساب جديد والتأكد من صحة المعلومات.`, 'error');
     if (selectedStudentForModal && selectedStudentForModal.id === studentId) {
       setSelectedStudentForModal({ ...selectedStudentForModal, status: 'rejected' });
@@ -746,6 +852,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleSetPending = async (studentId: string, studentName: string) => {
+    const target = students.find((s) => s.id === studentId);
+    const updatedStudent = target ? { ...target, status: 'pending' as const } : null;
     const updated = students.map((s) => {
       if (s.id === studentId) {
         return { ...s, status: 'pending' as const };
@@ -754,8 +862,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     });
     onUpdateStudents(updated);
     saveUsers(updated);
-    await setDoc(doc(db, 'users', studentId), { status: 'pending', updatedAt: new Date().toISOString() }, { merge: true }).catch(() => {});
-    showFeedback(`تمت إعادة حساب الطالب (${studentName}) إلى حالة قيد المراجعة في Firebase.`);
+    if (updatedStudent) {
+      saveSingleUserToServer(updatedStudent).catch(() => {});
+    }
+    showFeedback(`تمت إعادة حساب الطالب (${studentName}) إلى حالة قيد المراجعة سحابياً.`);
     if (selectedStudentForModal && selectedStudentForModal.id === studentId) {
       setSelectedStudentForModal({ ...selectedStudentForModal, status: 'pending' });
     }
@@ -764,7 +874,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleDeleteStudent = async (studentId: string, studentName: string) => {
     if (
       !window.confirm(
-        `هل أنت متأكد من حذف حساب الطالب "${studentName}" نهائياً من المنصة وسحابة Firebase؟\n\nتنبيه: سيتم مسح الحساب وبياناته بالكامل ولا يمكن استرجاعه.`
+        `هل أنت متأكد من حذف حساب الطالب "${studentName}" نهائياً من المنصة وسحابة Supabase؟\n\nتنبيه: سيتم مسح الحساب وبياناته بالكامل ولا يمكن استرجاعه.`
       )
     ) {
       return;
@@ -776,12 +886,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       onUpdateStudents(updated);
       saveUsers(updated);
       deleteUserFromServer(studentId).catch(() => {});
-      await deleteUserFromFirestore(studentId);
 
       if (selectedStudentForModal && selectedStudentForModal.id === studentId) {
         setSelectedStudentForModal(null);
       }
-      showFeedback(`تم حذف حساب الطالب "${studentName}" بنجاح من المنصة وسحابة Firebase 🗑️`, 'success');
+      showFeedback(`تم حذف حساب الطالب "${studentName}" بنجاح من المنصة وسحابة Supabase 🗑️`, 'success');
     } catch (err) {
       console.warn('Error deleting student:', err);
       showFeedback('حدث خطأ أثناء حذف الحساب، يرجى المحاولة مرة أخرى.', 'error');
@@ -791,10 +900,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleManualRefreshStudents = async () => {
     setIsRefreshingStudents(true);
     try {
-      const data = await loadAllFromFirebase();
+      const data = await loadAllFromCloud();
       if (Array.isArray(data.users)) {
         onUpdateStudents(data.users);
-        showFeedback(`تم تجميع وتحديث بيانات ${data.users.length} حساب من Firebase بنجاح 🔄`, 'success');
+        showFeedback(`تم تجميع وتحديث بيانات ${data.users.length} حساب من سحابة Supabase بنجاح 🔄`, 'success');
       } else {
         showFeedback('تم فحص السحابة بنجاح', 'success');
       }
@@ -816,10 +925,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
 
     try {
-      await setDoc(doc(db, 'users', studentId), { activeSessionId: '', isOnline: false }, { merge: true });
+      const target = students.find((s) => s.id === studentId);
+      const updatedStudent = target ? { ...target, activeSessionId: '', isOnline: false } : null;
       const updated = students.map((s) => (s.id === studentId ? { ...s, activeSessionId: '', isOnline: false } : s));
       onUpdateStudents(updated);
       saveUsers(updated);
+      if (updatedStudent) {
+        saveSingleUserToServer(updatedStudent).catch(() => {});
+      }
       if (selectedStudentForModal && selectedStudentForModal.id === studentId) {
         setSelectedStudentForModal({ ...selectedStudentForModal, activeSessionId: '', isOnline: false });
       }
@@ -846,14 +959,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         headers: resetHeaders,
         body: JSON.stringify({ studentId }),
       });
-      await setDoc(doc(db, 'users', studentId), {
-        currentDeviceId: '',
-        currentDeviceName: '',
-        deviceChangesHistory: [],
-        activeSessionId: '',
-        isOnline: false,
-      }, { merge: true }).catch(() => {});
-
       const updated = students.map((s) => (s.id === studentId ? {
         ...s,
         currentDeviceId: '',
@@ -862,6 +967,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         activeSessionId: '',
         isOnline: false,
       } : s));
+      const resetTarget = updated.find((s) => s.id === studentId);
+      if (resetTarget) {
+        await saveSingleUserToServer(resetTarget).catch(() => {});
+      }
       onUpdateStudents(updated);
       saveUsers(updated);
       if (selectedStudentForModal && selectedStudentForModal.id === studentId) {
@@ -1082,7 +1191,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     showFeedback('تم حفظ إعدادات المنصة بنجاح!');
   };
 
-  const isAdmin = currentUser?.role === 'admin' || currentUser?.email === 'hos098sam@gmail.com';
+  const isAdmin =
+    currentUser?.role === 'admin' ||
+    currentUser?.email?.toLowerCase() === 'hos098sam@gmail.com' ||
+    currentUser?.email?.toLowerCase() === 'ho1029ssam@gmail.com';
 
   if (!isAdmin) {
     return (
@@ -1203,10 +1315,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 onClick={handleManualRefreshStudents}
                 disabled={isRefreshingStudents}
                 className="px-3.5 py-2.5 rounded-2xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-black transition-all flex items-center gap-1.5 shrink-0 disabled:opacity-50"
-                title="تحديث وسحب قائمة الطلاب فورياً من قاعدة بيانات Firebase"
+                title="تحديث وسحب قائمة الطلاب فورياً من قاعدة بيانات Supabase"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingStudents ? 'animate-spin' : ''}`} />
-                <span>{isRefreshingStudents ? 'جاري التجميع...' : 'تحديث من Firebase 🔄'}</span>
+                <span>{isRefreshingStudents ? 'جاري التجميع...' : 'تحديث من Supabase 🔄'}</span>
               </button>
 
               <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-2xl shrink-0 overflow-x-auto">
@@ -1669,7 +1781,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <button
                                 onClick={() => handleDeleteStudent(st.id, st.name)}
                                 className="px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white font-bold text-[11px] transition-all flex items-center gap-1 border border-rose-200 hover:border-rose-600 cursor-pointer shadow-2xs"
-                                title="حذف حساب الطالب نهائياً من المنصة وسحابة Firebase"
+                                title="حذف حساب الطالب نهائياً من المنصة وسحابة Supabase"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                                 <span>حذف الحساب</span>
@@ -2058,7 +2170,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                   };
                                   setSelectedStudentForModal(updatedStudent);
                                   saveStudentEnrolledCourses(selectedStudentForModal.id, updatedIds);
-                                  await setDoc(doc(db, 'users', selectedStudentForModal.id), { enrolledCourseIds: updatedIds, updatedAt: new Date().toISOString() }, { merge: true }).catch(() => {});
                                   const updatedList = students.map((s) =>
                                     s.id === selectedStudentForModal.id ? updatedStudent : s
                                   );
@@ -2114,7 +2225,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           };
                           setSelectedStudentForModal(updatedStudent);
                           saveStudentEnrolledCourses(selectedStudentForModal.id, updatedIds);
-                          await setDoc(doc(db, 'users', selectedStudentForModal.id), { enrolledCourseIds: updatedIds, updatedAt: new Date().toISOString() }, { merge: true }).catch(() => {});
                           const updatedList = students.map((s) =>
                             s.id === selectedStudentForModal.id ? updatedStudent : s
                           );
@@ -3656,47 +3766,71 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    if (window.confirm('هل أنت متأكد من حذف كافة الكورسات والامتحانات؟')) {
-                      onUpdateCourses([]);
-                      saveCourses([]);
-                      showFeedback('تم تفريغ كافة الكورسات والامتحانات بنجاح.');
+                    if (pendingDangerConfirm !== 'clear_courses') {
+                      setPendingDangerConfirm('clear_courses');
+                      return;
                     }
+                    setPendingDangerConfirm(null);
+                    onUpdateCourses([]);
+                    saveCourses([]);
+                    showFeedback('تم تفريغ كافة الكورسات والامتحانات بنجاح.');
                   }}
-                  className="px-4 py-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-black transition-all"
+                  className="px-4 py-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-black transition-all cursor-pointer"
                 >
-                  حذف كافة الكورسات ({courses.length})
+                  {pendingDangerConfirm === 'clear_courses'
+                    ? 'تأكيد حذف كافة الكورسات؟ اضغط هنا'
+                    : `حذف كافة الكورسات (${courses.length})`}
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    if (window.confirm('هل أنت متأكد من حذف كافة حسابات الطلاب؟')) {
-                      onUpdateStudents([]);
-                      saveUsers([]);
-                      showFeedback('تم تفريغ كافة حسابات الطلاب بنجاح.');
+                    if (pendingDangerConfirm !== 'clear_students') {
+                      setPendingDangerConfirm('clear_students');
+                      return;
                     }
+                    setPendingDangerConfirm(null);
+                    onUpdateStudents([]);
+                    saveUsers([]);
+                    showFeedback('تم تفريغ كافة حسابات الطلاب بنجاح.');
                   }}
-                  className="px-4 py-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-black transition-all"
+                  className="px-4 py-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-black transition-all cursor-pointer"
                 >
-                  حذف كافة حسابات الطلاب ({students.length})
+                  {pendingDangerConfirm === 'clear_students'
+                    ? 'تأكيد حذف كافة الطلاب؟ اضغط هنا'
+                    : `حذف كافة حسابات الطلاب (${students.length})`}
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    if (window.confirm('تأكيد: هل ترغب في تصفير المنصة بالكامل (كورسات، مسابقات، طلاب، إجابات)؟')) {
-                      onUpdateCourses([]);
-                      saveCourses([]);
-                      onUpdateCompetitions([]);
-                      saveCompetitions([]);
-                      onUpdateStudents([]);
-                      saveUsers([]);
-                      saveSubmissions([]);
-                      showFeedback('تم تصفير المنصة بالكامل وهي الآن نظيفة 100% لإدارتك المباشرة.');
+                    if (pendingDangerConfirm !== 'clear_all') {
+                      setPendingDangerConfirm('clear_all');
+                      return;
                     }
+                    setPendingDangerConfirm(null);
+                    onUpdateCourses([]);
+                    saveCourses([]);
+                    onUpdateCompetitions([]);
+                    saveCompetitions([]);
+                    onUpdateStudents([]);
+                    saveUsers([]);
+                    saveSubmissions([]);
+                    showFeedback('تم تصفير المنصة بالكامل وهي الآن نظيفة 100% لإدارتك المباشرة.');
                   }}
-                  className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black transition-all shadow-xs"
+                  className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black transition-all shadow-xs cursor-pointer"
                 >
-                  تصفير شامل لكافة بيانات المنصة
+                  {pendingDangerConfirm === 'clear_all'
+                    ? 'تأكيد التصفير الشامل للمنصة؟ اضغط هنا'
+                    : 'تصفير شامل لكافة بيانات المنصة'}
                 </button>
+                {pendingDangerConfirm && (
+                  <button
+                    type="button"
+                    onClick={() => setPendingDangerConfirm(null)}
+                    className="px-3 py-2 rounded-xl border border-slate-200 text-slate-600 text-xs font-bold hover:bg-slate-50 cursor-pointer"
+                  >
+                    إلغاء
+                  </button>
+                )}
               </div>
             </div>
 
@@ -3711,35 +3845,221 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
                       <span>إدارة قاعدة البيانات السحابية الدائمة (Supabase PostgreSQL)</span>
                       <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
-                        Active RLS
+                        PostgreSQL RLS
                       </span>
                     </h4>
                     <p className="text-xs text-slate-500">
-                      مزامنة الكورسات وحسابات الطلاب لحظياً على سحابة Supabase وموقع sozan.pages.dev
+                      المصدر الرئيسي لمزامنة الكورسات، حسابات الطلاب، والمبيعات سحابياً عبر جميع الأجهزة
                     </p>
                   </div>
                 </div>
 
                 {/* Status Indicator */}
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-200">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                    🟢 سحابة Supabase متصلة ونشطة
-                  </span>
+                  {supabaseHealth?.connected && supabaseHealth?.signedInEmail ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-200">
+                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                      🟢 سحابة Supabase متصلة وموثقة ({supabaseHealth.signedInEmail})
+                    </span>
+                  ) : supabaseHealth?.connected ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-amber-100 text-amber-800 border border-amber-200">
+                      <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                      🟡 متصلة للقراءة — فعّل جلسة الإدارة أدناه للكتابة والحفظ
+                    </span>
+                  ) : supabaseHealth && !supabaseHealth.tablesReady ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-amber-100 text-amber-800 border border-amber-200">
+                      <span className="w-2 h-2 rounded-full bg-amber-500 animate-ping" />
+                      🟡 يلزم تشغيل supabase/schema.sql
+                    </span>
+                  ) : !isSupabaseConfigured() ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-rose-100 text-rose-800 border border-rose-200">
+                      <span className="w-2 h-2 rounded-full bg-rose-500" />
+                      🔴 بانتظار إدخال بيانات Supabase
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-slate-100 text-slate-800 border border-slate-200">
+                      <span className="w-2 h-2 rounded-full bg-slate-400" />
+                      ⚪ جاري التحقق من السحابة...
+                    </span>
+                  )}
                 </div>
               </div>
-              <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-3">
+
+              {/* Live Status Description Box */}
+              <div className={`p-4 rounded-2xl border space-y-3 ${
+                supabaseHealth?.connected && supabaseHealth?.signedInEmail
+                  ? 'bg-emerald-50 border-emerald-200'
+                  : supabaseHealth?.connected || (supabaseHealth && !supabaseHealth.tablesReady)
+                  ? 'bg-amber-50 border-amber-200'
+                  : 'bg-slate-50 border-slate-200'
+              }`}>
                 <div className="flex items-start gap-2.5">
-                  <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                  <CheckCircle2 className={`w-5 h-5 shrink-0 mt-0.5 ${
+                    supabaseHealth?.connected && supabaseHealth?.signedInEmail
+                      ? 'text-emerald-600'
+                      : supabaseHealth?.connected
+                      ? 'text-amber-600'
+                      : 'text-slate-500'
+                  }`} />
                   <div className="space-y-1 text-xs">
-                    <p className="font-black text-emerald-900">حالة المزامنة السحابية الدائمة:</p>
-                    <p className="text-emerald-800 leading-relaxed">
-                      {cloudStatus.errorDetails || 'قاعدة بيانات Supabase PostgreSQL متصلة وتعمل بكفاءة عالية.'}
+                    <p className={`font-black ${
+                      supabaseHealth?.connected && supabaseHealth?.signedInEmail
+                        ? 'text-emerald-900'
+                        : supabaseHealth?.connected
+                        ? 'text-amber-900'
+                        : 'text-slate-900'
+                    }`}>
+                      حالة المزامنة مع سحابة Supabase:
+                    </p>
+                    <p className={`leading-relaxed ${
+                      supabaseHealth?.connected && supabaseHealth?.signedInEmail
+                        ? 'text-emerald-800'
+                        : supabaseHealth?.connected
+                        ? 'text-amber-800'
+                        : 'text-slate-700'
+                    }`}>
+                      {supabaseHealth?.connected && supabaseHealth?.signedInEmail
+                        ? 'قاعدة بيانات Supabase PostgreSQL متصلة وموثقة وتعمل بكفاءة عالية. جميع التعديلات تُحفظ فورياً وتتزامن بين كافة الأجهزة.'
+                        : supabaseHealth?.connected
+                        ? 'الجداول جاهزة والقراءة من السحابة تعمل! ولكي تسمح سياسات الحماية (RLS) برفع الكورسات والبيانات من لوحة الإدارة، سجّل دخول المشرف إلى Supabase Auth من النموذج بالأسفل.'
+                        : supabaseHealth?.error ||
+                          'يرجى التأكد من إدخال رابط مشروع Supabase (URL) والمفتاح العام (Anon Key) وتشغيل ملف supabase/schema.sql في Supabase SQL Editor.'}
                     </p>
                   </div>
                 </div>
               </div>
 
+              {/* Supabase Connection Setup Box */}
+              <div className="p-4 sm:p-5 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-4">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <h5 className="text-xs font-black text-slate-800 flex items-center gap-1.5">
+                    <Key className="w-4 h-4 text-emerald-600" />
+                    <span>إعدادات الاتصال بمشروع Supabase (URL & Anon Key)</span>
+                  </h5>
+                  <span className="text-[11px] text-slate-400">تُحفظ على الخادم وتتزامن فوراً لجميع الأجهزة</span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-600 block">
+                      رابط مشروع Supabase (VITE_SUPABASE_URL):
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={supabaseUrlInput}
+                      onChange={(e) => setSupabaseUrlInput(e.target.value)}
+                      placeholder="https://your-project.supabase.co"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono bg-slate-50 focus:bg-white focus:border-emerald-500 focus:outline-hidden transition-all text-slate-800"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-600 block">
+                      المفتاح العام (VITE_SUPABASE_ANON_KEY):
+                    </label>
+                    <input
+                      type="password"
+                      dir="ltr"
+                      value={supabaseKeyInput}
+                      onChange={(e) => setSupabaseKeyInput(e.target.value)}
+                      placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6..."
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono bg-slate-50 focus:bg-white focus:border-emerald-500 focus:outline-hidden transition-all text-slate-800"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <p className="text-[11px] text-slate-500">
+                    💡 يمكنك الحصول عليها من: Supabase Dashboard ➜ Project Settings ➜ API
+                  </p>
+                  <div className="flex items-center gap-2">
+                    {isSupabaseConfigured() && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (pendingDangerConfirm !== 'clear_sb') {
+                            setPendingDangerConfirm('clear_sb');
+                            return;
+                          }
+                          setPendingDangerConfirm(null);
+                          clearSupabaseRuntimeConfig();
+                          try {
+                            const headers = await getClientAuthHeaders();
+                            await fetch('/api/supabase/config', { method: 'DELETE', headers });
+                          } catch {}
+                          setSupabaseUrlInput('');
+                          setSupabaseKeyInput('');
+                          checkSupabaseHealth().then(setSupabaseHealth);
+                          showFeedback('تم مسح إعدادات الربط.');
+                        }}
+                        className="px-3 py-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-bold transition-all cursor-pointer"
+                      >
+                        {pendingDangerConfirm === 'clear_sb' ? 'تأكيد المسح؟' : 'مسح'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isCheckingSupabase}
+                      onClick={handleSaveAndTestSupabase}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black transition-all flex items-center gap-1.5 shadow-xs disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isCheckingSupabase ? 'animate-spin' : ''}`} />
+                      <span>{isCheckingSupabase ? 'جاري الفحص...' : 'حفظ واختبار الاتصال ⚡'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Inline Supabase Auth Session Connect when tables are connected but RLS session is missing */}
+                {supabaseHealth?.connected && !supabaseHealth?.signedInEmail && (
+                  <div className="mt-2 p-4 rounded-2xl bg-amber-50/80 border border-amber-200 space-y-3">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <h6 className="text-xs font-black text-amber-900 flex items-center gap-1.5">
+                        <Lock className="w-4 h-4 text-amber-600" />
+                        <span>تفعيل جلسة الإدارة في Supabase Auth (مطلوب للحفظ والكتابة)</span>
+                      </h6>
+                    </div>
+                    <p className="text-[11px] text-amber-800 leading-relaxed">
+                      بريدك الإداري مُعدّ بصلاحية المشرف تلقائياً في قاعدة البيانات. سجّل الدخول هنا أو أنشئ حساب المشرف في Supabase Auth مرة واحدة لتفعيل الرفع والحفظ السحابي فوراً.
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <input
+                        type="email"
+                        dir="ltr"
+                        value={sbAuthEmail}
+                        onChange={(e) => setSbAuthEmail(e.target.value)}
+                        placeholder="ho1029ssam@gmail.com"
+                        className="w-full px-3 py-2 rounded-xl border border-amber-200 bg-white text-xs font-mono text-slate-800"
+                      />
+                      <input
+                        type="password"
+                        value={sbAuthPassword}
+                        onChange={(e) => setSbAuthPassword(e.target.value)}
+                        placeholder="كلمة مرور حساب Supabase Auth"
+                        className="w-full px-3 py-2 rounded-xl border border-amber-200 bg-white text-xs text-slate-800"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isConnectingSbAuth}
+                        onClick={() => handleConnectSupabaseAuthSession('signin')}
+                        className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-black transition-all cursor-pointer disabled:opacity-50"
+                      >
+                        {isConnectingSbAuth ? 'جارٍ التوثيق...' : 'تسجيل دخول جلسة Supabase'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isConnectingSbAuth}
+                        onClick={() => handleConnectSupabaseAuthSession('signup')}
+                        className="px-4 py-2 rounded-xl border border-amber-300 bg-white hover:bg-amber-100 text-amber-900 text-xs font-black transition-all cursor-pointer disabled:opacity-50"
+                      >
+                        إنشاء حساب المشرف لأول مرة في Supabase
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
 
               {/* Cloud Action Buttons */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -3748,13 +4068,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   disabled={isSyncingCloud}
                   onClick={async () => {
                     setIsSyncingCloud(true);
-                    showFeedback('جاري رفع وتثبيت كافة بيانات المنصة إلى Firebase...');
+                    showFeedback('جاري رفع وتثبيت كافة بيانات المنصة إلى سحابة Supabase...');
                     try {
-                      const success = await forcePushAllToFirebase();
+                      const success = await forcePushAllToCloud();
                       if (success) {
-                        showFeedback('تم رفع وتثبيت كافة بيانات المنصة بنجاح في سحابة Firebase! ☁️✨', 'success');
+                        showFeedback('تم رفع وتثبيت كافة بيانات المنصة بنجاح في سحابة Supabase! ☁️✨', 'success');
                       } else {
-                        showFeedback('فشل الرفع للسحابة، تحقق من قواعد Firestore Rules.', 'error');
+                        showFeedback('تعذر الرفع — تأكد من تشغيل schema.sql وتفعيل جلسة الإدارة في Supabase أعلاه.', 'error');
                       }
                     } catch (e: any) {
                       showFeedback(e?.message || 'حدث خطأ أثناء المزامنة بالسحابة', 'error');
@@ -3762,10 +4082,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       setIsSyncingCloud(false);
                     }
                   }}
-                  className="p-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black transition-all flex items-center justify-center gap-2 shadow-md shadow-indigo-100 disabled:opacity-50"
+                  className="p-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black transition-all flex items-center justify-center gap-2 shadow-md shadow-indigo-100 disabled:opacity-50 cursor-pointer"
                 >
                   <Upload className="w-4 h-4" />
-                  <span>رفع وتثبيت البيانات بالسحابة الآن</span>
+                  <span>رفع وتثبيت البيانات بسحابة Supabase الآن</span>
                 </button>
 
                 <button
@@ -3773,39 +4093,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   disabled={isSyncingCloud}
                   onClick={async () => {
                     setIsSyncingCloud(true);
-                    showFeedback('جاري جلب أحدث البيانات من سحابة Firebase...');
+                    showFeedback('جاري جلب أحدث البيانات من سحابة Supabase...');
                     try {
-                      const data = await loadAllFromFirebase();
+                      const data = await loadAllFromCloud();
                       if (data.courses) onUpdateCourses(data.courses);
                       if (data.users) onUpdateStudents(data.users);
                       if (data.competitions) onUpdateCompetitions(data.competitions);
                       if (data.settings) onUpdateSettings(data.settings);
-                      showFeedback('تم استيراد وتحديث البيانات من السحابة بنجاح! 🔄', 'success');
+                      showFeedback('تم استيراد وتحديث البيانات من سحابة Supabase بنجاح! 🔄', 'success');
                     } catch (e: any) {
                       showFeedback('فشل استيراد البيانات من السحابة', 'error');
                     } finally {
                       setIsSyncingCloud(false);
                     }
                   }}
-                  className="p-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black transition-all flex items-center justify-center gap-2 shadow-md shadow-emerald-100 disabled:opacity-50"
+                  className="p-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black transition-all flex items-center justify-center gap-2 shadow-md shadow-emerald-100 disabled:opacity-50 cursor-pointer"
                 >
                   <RefreshCw className={`w-4 h-4 ${isSyncingCloud ? 'animate-spin' : ''}`} />
-                  <span>جلب وتحديث البيانات من السحابة</span>
+                  <span>جلب وتحديث البيانات من سحابة Supabase</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => {
-                    if (window.confirm('هل تريد مسح التخزين المؤقت المحلي وإعادة التحميل من السحابة؟')) {
-                      clearLocalCache();
-                      showFeedback('تم مسح الكاش المحلي بنجاح، ستعتمد المنصة الآن على السحابة.');
-                      setTimeout(() => window.location.reload(), 1000);
+                    if (pendingDangerConfirm !== 'clear_cache') {
+                      setPendingDangerConfirm('clear_cache');
+                      return;
                     }
+                    setPendingDangerConfirm(null);
+                    clearLocalCache();
+                    showFeedback('تم مسح الكاش المحلي بنجاح، ستعتمد المنصة الآن على سحابة Supabase.');
+                    setTimeout(() => window.location.reload(), 1000);
                   }}
-                  className="p-3.5 rounded-2xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-black transition-all flex items-center justify-center gap-2"
+                  className="p-3.5 rounded-2xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-black transition-all flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Trash2 className="w-4 h-4 text-slate-400" />
-                  <span>مسح الكاش المحلي (Cache)</span>
+                  <span>
+                    {pendingDangerConfirm === 'clear_cache'
+                      ? 'تأكيد مسح الكاش وإعادة التحميل؟'
+                      : 'مسح الكاش المحلي (Cache)'}
+                  </span>
                 </button>
               </div>
 
@@ -3820,8 +4147,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <span className="text-lg font-black text-slate-900">{students.length}</span>
                 </div>
                 <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-center">
-                  <span className="text-slate-400 text-[11px] block">مشروع Firebase</span>
-                  <span className="text-xs font-mono font-black text-indigo-600 block mt-1">gen-lang-client-0904615606</span>
+                  <span className="text-slate-400 text-[11px] block">سحابة PostgreSQL</span>
+                  <span className="text-xs font-mono font-black text-emerald-600 block mt-1 truncate" dir="ltr">
+                    {supabaseUrlInput ? supabaseUrlInput.replace(/^https?:\/\//, '') : 'Supabase (غير مربوط)'}
+                  </span>
                 </div>
               </div>
             </div>
